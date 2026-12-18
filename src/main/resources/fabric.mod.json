@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "meshy",
+  "version": "${version}",
+  "name": "Meshy",
+  "description": "Sends meshes to the client rather than full chunk data!",
+  "authors": [],
+  "contact": {},
+  "license": "GPL-3.0",
+  "icon": "assets/meshy/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "client": [
+      "me.lilyorb.meshy.client.MeshyClient"
+    ],
+    "main": [
+      "me.lilyorb.meshy.Meshy"
+    ]
+  },
+  "mixins": [
+    "meshy.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "fabric-api": "*",
+    "minecraft": "${minecraft_version}"
+  },
+  "suggests": {
+    "sodium": "*"
+  }
+}

@@ -1,0 +1,6 @@
+.idea/
+.gradle/
+build/
+logs/
+run/
+src/test/

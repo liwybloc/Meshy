@@ -1,0 +1,68 @@
+package me.lilyorb.meshy.mixin;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import it.unimi.dsi.fastutil.longs.LongSet;
+import me.lilyorb.meshy.Meshy;
+import net.minecraft.server.level.ChunkMap;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.PlayerChunkSender;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.chunk.LevelChunk;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Mixin(PlayerChunkSender.class)
+public class PlayerChunkSenderMixin {
+    @Shadow @Final private LongSet pendingChunks;
+    @Unique private ServerPlayer meshy$player;
+
+    @Inject(method = "sendNextChunks", at = @At("HEAD"))
+    private void meshy$beginBatch(final ServerPlayer player, final CallbackInfo info) {
+        this.meshy$player = player;
+    }
+
+    @Inject(method = "sendNextChunks", at = @At("RETURN"))
+    private void meshy$endBatch(final ServerPlayer player, final CallbackInfo info) {
+        this.meshy$player = null;
+    }
+
+    @Inject(method = "collectChunksToSend", at = @At("RETURN"), cancellable = true)
+    private void meshy$waitForMeshes(final ChunkMap chunkMap, final ChunkPos playerPos,
+                                     final CallbackInfoReturnable<List<LevelChunk>> info) {
+        if (this.meshy$player == null) {
+            return;
+        }
+        final List<LevelChunk> ready = new ArrayList<>();
+        for (final LevelChunk chunk : info.getReturnValue()) {
+            if (Meshy.isMeshReady(this.meshy$player, chunk)) {
+                ready.add(chunk);
+            } else {
+                this.pendingChunks.add(chunk.getPos().pack());
+            }
+        }
+        info.setReturnValue(ready);
+    }
+
+    @Inject(method = "dropChunk", at = @At("RETURN"))
+    private void meshy$dropMesh(final ServerPlayer player, final ChunkPos pos, final CallbackInfo info) {
+        Meshy.dropChunk(player, pos);
+    }
+
+    @Inject(method = "sendChunk", at = @At("HEAD"), cancellable = true)
+    private static void meshy$sendMesh(final ServerGamePacketListenerImpl connection, final ServerLevel level,
+                                       final LevelChunk chunk, final CallbackInfo info) {
+        if (Meshy.sendChunkData(connection.player, level, chunk)) {
+            info.cancel();
+        }
+    }
+}
