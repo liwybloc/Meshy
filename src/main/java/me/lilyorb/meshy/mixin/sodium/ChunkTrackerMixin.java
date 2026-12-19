@@ -20,6 +20,9 @@ public abstract class ChunkTrackerMixin {
     // FULL chunks no longer have eight FULL neighbors
     @Redirect(method = "updateMerged", at = @At(value = "INVOKE", target = "Lit/unimi/dsi/fastutil/longs/Long2IntOpenHashMap;get(J)I", ordinal = 1))
     private int meshy$allowMissingNeighbors(Long2IntOpenHashMap map, long key) {
-        return MeshyClient.active() ? 3 : map.get(key);
+        int status = map.get(key);
+        if (status == 3 || !MeshyClient.active()) return status;
+        return MeshyClient.hasMeshChunk(net.minecraft.world.level.ChunkPos.getX(key),
+                net.minecraft.world.level.ChunkPos.getZ(key)) ? 3 : status;
     }
 }

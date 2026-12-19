@@ -1,2 +1,6 @@
-# Meshy configuration
-# todo ...
+# Restart after editing. Missing keys keep these defaults.
+streaming = true
+section_deltas = true
+persistent_cache = true
+# Optional client memory tradeoff. Measure rebuild time before enabling.
+packed_quads = false

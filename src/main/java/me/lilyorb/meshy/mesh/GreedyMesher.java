@@ -25,26 +25,28 @@ public final class GreedyMesher {
         for (int axis = 0; axis < 3; axis++) {
             final int u = (axis + 1) % 3;
             final int v = (axis + 2) % 3;
+            // Halo strides for X, Y, Z. The first probe is always one cell behind the plane.
+            final int normal = stride(axis), columnStep = stride(u), rowStep = stride(v);
+            final int base = index(0, 0, 0);
             for (int plane = 0; plane <= 16; plane++) {
+                boolean occupied = false;
                 for (int row = 0; row < 16; row++) {
-                    for (int column = 0; column < 16; column++) {
-                        position[axis] = plane;
+                    int cursor = base + plane * normal + row * rowStep;
+                    for (int column = 0; column < 16; column++, cursor += columnStep) {
+                        final int before = states[cursor - normal], after = states[cursor];
+                        final boolean positive = plane > 0 && before > 0 && after == 0;
+                        if (!positive && !(plane < 16 && after > 0 && before == 0)) continue;
+                        occupied = true;
+                        position[axis] = positive ? plane - 1 : plane;
                         position[u] = column;
                         position[v] = row;
-                        final int before = get(states, position, axis, plane - 1);
-                        final int after = get(states, position, axis, plane);
-                        if (plane > 0 && before > 0 && after == 0) {
-                            position[axis] = plane - 1;
-                            mask[row * 16 + column] = key(before, properties.get(axis * 2 + 1,
-                                    position[0], position[1], position[2]));
-                        } else if (plane < 16 && after > 0 && before == 0) {
-                            mask[row * 16 + column] = -key(after, properties.get(axis * 2,
-                                    position[0], position[1], position[2]));
-                        } else {
-                            mask[row * 16 + column] = 0;
-                        }
+                        final int props = properties.get(axis * 2 + (positive ? 1 : 0),
+                                position[0], position[1], position[2]);
+                        mask[row * 16 + column] = positive ? key(before, props) : -key(after, props);
                     }
                 }
+                // Extraction clears every occupied mask entry before the next plane.
+                if (!occupied) continue;
                 for (int row = 0; row < 16; row++) {
                     for (int column = 0; column < 16;) {
                         final long face = mask[row * 16 + column];
@@ -100,11 +102,8 @@ public final class GreedyMesher {
         return ((y + 1) * EXTENT + z + 1) * EXTENT + x + 1;
     }
 
-    private static int get(final int[] states, final int[] position, final int axis, final int slice) {
-        final int x = axis == 0 ? slice : position[0];
-        final int y = axis == 1 ? slice : position[1];
-        final int z = axis == 2 ? slice : position[2];
-        return states[index(x, y, z)];
+    private static int stride(int axis) {
+        return axis == 0 ? 1 : axis == 1 ? EXTENT * EXTENT : EXTENT;
     }
 
     // -X, +X, -Y, +Y, -Z, +Z and width and height follow cyclic axes

@@ -29,6 +29,12 @@ dependencies {
     compileOnly "maven.modrinth:sodium:${project.sodium_version}"
     runtimeOnly "maven.modrinth:sodium:${project.sodium_version}"
 
+    // freecam non-slug or wahtever
+    runtimeOnly "maven.modrinth:XeEZ3fK2:iAxK81AW"
+
+    runtimeOnly "maven.modrinth:iris:${project.iris_version}"
+
+    testImplementation "maven.modrinth:sodium:${project.sodium_version}"
     testImplementation 'org.junit.jupiter:junit-jupiter-api:5.11.4'
     testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine:5.11.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'

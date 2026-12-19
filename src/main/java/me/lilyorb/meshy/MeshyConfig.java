@@ -32,6 +32,14 @@ public final class MeshyConfig {
         }
     }
 
+    public static boolean packedQuads() {
+        return config != null && Boolean.TRUE.equals(config.getBoolean("packed_quads"));
+    }
+
+    public static boolean enabled(String feature) {
+        return !Boolean.FALSE.equals(get().getBoolean(feature));
+    }
+
     public static Toml get() {
         if (config == null) {
             throw new IllegalStateException("Meshy config has not been loaded");

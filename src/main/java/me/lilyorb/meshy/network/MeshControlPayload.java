@@ -23,7 +23,7 @@ public record MeshControlPayload(int chunkX, int chunkZ, long revision, boolean 
                 final long revision = buffer.readVarLong();
                 final boolean unload = buffer.readBoolean();
                 final int count = buffer.readVarInt();
-                if (revision < 0 || count < 0 || count > 32) {
+                if (revision < 0 || count < 0 || count > MeshPayload.MAX_SECTIONS || unload && count != 0) {
                     throw new IllegalArgumentException("Invalid mesh control");
                 }
                 return new MeshControlPayload(x, z, revision, unload, count);

@@ -20,13 +20,12 @@ import net.caffeinemc.mods.sodium.client.render.chunk.translucent_sorting.*;
 import net.caffeinemc.mods.sodium.client.render.chunk.translucent_sorting.data.*;
 import net.caffeinemc.mods.sodium.client.util.task.CancellationToken;
 import net.minecraft.client.Minecraft;
+import net.caffeinemc.mods.sodium.client.world.cloned.ChunkRenderContext;
+import net.caffeinemc.mods.sodium.client.world.biome.LevelColorCache;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.Holder;
-import net.minecraft.core.Registry;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.util.RandomSource;
@@ -35,7 +34,6 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.ColorResolver;
 import net.minecraft.world.level.CardinalLighting;
 import net.minecraft.world.level.lighting.LevelLightEngine;
@@ -57,11 +55,16 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
     private final boolean blocking;
     private final long capture;
     private final long revision;
+    private final ChunkRenderContext biomeContext;
+    private final long biomeGeneration;
 
     public RemoteMeshTask(RenderSection section, int frame, Vector3dc camera, SortBehavior sorting,
-                          boolean blocking, long capture, long revision, MeshyClient.SectionData data) {
+                          boolean blocking, long capture, long revision, MeshyClient.SectionData data,
+                          ChunkRenderContext biomeContext, long biomeGeneration) {
         super(section, frame, camera, null, sorting, true, blocking, capture);
         this.data = data;
+        this.biomeContext = biomeContext;
+        this.biomeGeneration = biomeGeneration;
         this.sorting = sorting;
         this.blocking = blocking;
         this.capture = capture;
@@ -78,56 +81,61 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
         var info = new BuiltSectionInfo.Builder();
         var buffers = context.buffers;
         buffers.init(info, section.getSectionIndex());
+        final boolean empty = data.quads().isEmpty() && data.models().isEmpty();
         var collector = sorting == SortBehavior.OFF ? null : new TranslucentGeometryCollector(section.getPosition(), sorting);
-        var parts = new ArrayList<BlockStateModelPart>();
-        var random = RandomSource.create();
-        var instance = new QuadInstance();
-        var models = Minecraft.getInstance().getModelManager().getBlockStateModelSet();
-        final ClientLevel level = Minecraft.getInstance().level;
-        if (level == null) return null;
-        final Registry<Biome> biomes = level.registryAccess().lookupOrThrow(Registries.BIOME);
-        final RemoteTintView tintView = new RemoteTintView(level);
-        for (var face : data.quads()) {
-            if (token.isCancelled()) return null;
-            int axis = face.direction()/2, u = (axis+1)%3, v = (axis+2)%3;
-            int[] origin = {face.x(), face.y(), face.z()};
-            if ((face.direction() & 1) != 0) origin[axis]--;
-            int startU = origin[u], startV = origin[v];
-            var state = Block.stateById(face.stateId());
-            final Biome biome = biomes.get(face.biomeId()).map(Holder.Reference::value)
-                    .orElseGet(() -> biomes.getAny().orElseThrow().value());
-            instance.setLightCoords(packedLight(face.light()));
-            for (int row=0; row<face.height(); row++) for (int col=0; col<face.width(); col++) {
-                origin[u] = startU+col; origin[v] = startV+row;
-                var pos = new BlockPos(section.getOriginX()+origin[0], section.getOriginY()+origin[1], section.getOriginZ()+origin[2]);
+        if (!empty) {
+            var parts = new ArrayList<BlockStateModelPart>();
+            var random = RandomSource.create();
+            var instance = new QuadInstance();
+            var models = Minecraft.getInstance().getModelManager().getBlockStateModelSet();
+            final ClientLevel level = Minecraft.getInstance().level;
+            if (level == null) return null;
+            final LevelColorCache colors = ((SodiumBiomeAccess) (Object) context.cache.getWorldSlice())
+                    .meshy$prepareBiomes(this.biomeContext);
+            final RemoteTintView tintView = new RemoteTintView(level, colors);
+            final boolean ambientOcclusion = Minecraft.getInstance().options.ambientOcclusion().get();
+            int[] origin = new int[3];
+            for (var face : data.quads()) {
+                if (token.isCancelled()) return null;
+                int axis = face.direction()/2, u = (axis+1)%3, v = (axis+2)%3;
+                origin[0] = face.x(); origin[1] = face.y(); origin[2] = face.z();
+                if ((face.direction() & 1) != 0) origin[axis]--;
+                int startU = origin[u], startV = origin[v];
+                var state = Block.stateById(face.stateId());
+                var modelForFace = models.get(state);
+                for (int row=0; row<face.height(); row++) for (int col=0; col<face.width(); col++) {
+                    origin[u] = startU+col; origin[v] = startV+row;
+                    var pos = new BlockPos(section.getOriginX()+origin[0], section.getOriginY()+origin[1], section.getOriginZ()+origin[2]);
+                    random.setSeed(state.getSeed(pos));
+                    tintView.set(state, pos);
+                    parts.clear();
+                    modelForFace.collectParts(random, parts);
+                    for (var part : parts) for (var quad : part.getQuads(DIRECTIONS[face.direction()])) {
+                        emit(buffers, info, collector, instance, tintView, quad, origin[0],origin[1],origin[2],
+                                face, col, row, ambientOcclusion && part.useAmbientOcclusion()
+                                        && state.getLightEmission() == 0 && !state.emissiveRendering());
+                    }
+                }
+            }
+            for (var model : data.models()) {
+                if (token.isCancelled()) return null;
+                int x=model.position()&15, y=model.position()>>>8, z=model.position()>>>4&15;
+                var state = Block.stateById(model.stateId());
+                final BlockPos pos = new BlockPos(section.getOriginX()+x,section.getOriginY()+y,section.getOriginZ()+z);
                 random.setSeed(state.getSeed(pos));
-                tintView.set(state, pos, biome);
-                parts.clear();
-                models.get(state).collectParts(random, parts);
-                for (var part : parts) for (var quad : part.getQuads(DIRECTIONS[face.direction()]))
-                    emit(buffers, info, collector, instance, tintView, quad, origin[0],origin[1],origin[2],
-                            face, col, row);
-            }
-        }
-        for (var model : data.models()) {
-            if (token.isCancelled()) return null;
-            int x=model.position()&15, y=model.position()>>>8, z=model.position()>>>4&15;
-            var state = Block.stateById(model.stateId());
-            final BlockPos pos = new BlockPos(section.getOriginX()+x,section.getOriginY()+y,section.getOriginZ()+z);
-            random.setSeed(state.getSeed(pos));
-            final Biome biome = biomes.get(model.biomeId()).map(Holder.Reference::value)
-                    .orElseGet(() -> biomes.getAny().orElseThrow().value());
-            tintView.set(state, pos, biome);
-            instance.setLightCoords(packedLight(model.light()));
-            if (!state.getFluidState().isEmpty()) {
-                renderFluid(buffers, info, collector, instance, tintView,
-                        Minecraft.getInstance().getModelManager().getFluidStateModelSet().get(state.getFluidState()),
-                        model.fluidFaces(), model.fluidHeights(), x, y, z);
-            }
-            parts.clear(); models.get(state).collectParts(random,parts);
-            for (var part : parts) {
-                for (var dir : DIRECTIONS) for (var quad : part.getQuads(dir)) emit(buffers,info,collector,instance,tintView,quad,x,y,z);
-                for (var quad : part.getQuads(null)) emit(buffers,info,collector,instance,tintView,quad,x,y,z);
+                tintView.set(state, pos);
+                if (model.fluidFaces() != 0 && !state.getFluidState().isEmpty()) {
+                    renderFluid(buffers, info, collector, instance, tintView,
+                            Minecraft.getInstance().getModelManager().getFluidStateModelSet().get(state.getFluidState()),
+                            model.fluidFaces(), model.fluidHeights(), withStateEmission(model.fluidLight(), state), x, y, z);
+                }
+                parts.clear(); models.get(state).collectParts(random,parts);
+                for (var part : parts) {
+                    final boolean smooth = ambientOcclusion && part.useAmbientOcclusion()
+                            && state.getLightEmission() == 0 && !state.emissiveRendering();
+                    for (var dir : DIRECTIONS) for (var quad : part.getQuads(dir)) emitModel(buffers,info,collector,instance,tintView,quad,x,y,z,model,smooth);
+                    for (var quad : part.getQuads(null)) emitModel(buffers,info,collector,instance,tintView,quad,x,y,z,model,smooth);
+                }
             }
         }
         if (token.isCancelled()) return null;
@@ -141,27 +149,34 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
         }
         info.setOcclusionData(new DirectionalVisGraph().resolve());
         var output = new RemoteBuildOutput(section,submitTime,translucent,info.build(),meshes,
-                blocking,capture,this.revision);
+                blocking,capture,this.revision, this.biomeGeneration, this.data);
         if (translucent instanceof PresentTranslucentData present) {
             var sorter = present.getSorter(true);
             sorter.writeIndexBuffer(this);
             output.setSorter(sorter);
             output.setContainsNewIndexData(true);
         }
-        MeshyClient.recordBuild(System.nanoTime() - buildStart);
+        MeshyClient.recordBuild(System.nanoTime() - buildStart, empty);
         return output;
     }
 
-    private static void emit(ChunkBuildBuffers buffers, BuiltSectionInfo.Builder info,
-                             TranslucentGeometryCollector collector, QuadInstance instance, RemoteTintView tintView,
-                             BakedQuad quad, int x, int y, int z) {
-        emit(buffers, info, collector, instance, tintView, quad, x, y, z, null, 0, 0);
+    private static void emitModel(ChunkBuildBuffers buffers, BuiltSectionInfo.Builder info,
+                                  TranslucentGeometryCollector collector, QuadInstance instance, RemoteTintView tintView,
+                                  BakedQuad quad, int x, int y, int z, MeshPayload.ModelBlock model, boolean smooth) {
+        int direction = switch (quad.direction()) {
+            case WEST -> 0; case EAST -> 1; case DOWN -> 2;
+            case UP -> 3; case NORTH -> 4; case SOUTH -> 5;
+        };
+        int light = model.light();
+        var face = new MeshPayload.Quad(model.stateId(), direction, x, y, z, 1, 1,
+                light, model.biomeId(), light * 0x01010101, (int) (model.faceAo() >>> (direction * 8)) & 255);
+        emit(buffers, info, collector, instance, tintView, quad, x, y, z, face, 0, 0, smooth);
     }
 
     private static void emit(ChunkBuildBuffers buffers, BuiltSectionInfo.Builder info,
                              TranslucentGeometryCollector collector, QuadInstance instance, RemoteTintView tintView,
                              BakedQuad quad, int x, int y, int z, MeshPayload.Quad face,
-                             int column, int row) {
+                             int column, int row, boolean smooth) {
         final int tintIndex = quad.materialInfo().tintIndex();
         final var source = tintIndex < 0 ? null : Minecraft.getInstance().getBlockColors()
                 .getTintSource(tintView.state, tintIndex);
@@ -173,12 +188,23 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
         }
         instance.setColor(ARGB.toABGR(color));
         var material = DefaultMaterials.forChunkLayer(quad.materialInfo().layer());
-        instance.setBrightness((short) switch (quad.direction()) {
-            case DOWN -> 128; case UP -> 255; case NORTH, SOUTH -> 204; case WEST, EAST -> 153;
-        });
-        if (face != null) smoothLighting(instance, quad, face, column, row);
+        final Direction shadeDirection = quad.materialInfo().shadeDirectionOverride() != null
+                ? quad.materialInfo().shadeDirectionOverride() : quad.direction();
+        final int faceBrightness = Math.clamp(Math.round(tintView.cardinalLighting()
+                .byFace(shadeDirection) * 255), 0, 255);
+        instance.setBrightness((short) faceBrightness);
+        if (face != null) {
+            // QuadInstance is reused: reset all four light values even when smooth lighting is off.
+            instance.setLightCoords(packedLight(withStateEmission(face.light(), tintView.state)));
+            if (smooth) smoothLighting(instance, quad, face, column, row, faceBrightness);
+        }
         info.addSprite(quad.materialInfo().sprite());
         buffers.asVanillaSectionBuilder(material,collector).addQuad(x,y,z,quad,instance);
+    }
+
+    private static int withStateEmission(final int light, final BlockState state) {
+        if (state.emissiveRendering()) return 0xff;
+        return (light & 0xf0) | Math.max(light & 15, state.getLightEmission());
     }
 
     private static int packedLight(final int light) {
@@ -186,15 +212,18 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
     }
 
     private static void smoothLighting(final QuadInstance instance, final BakedQuad quad,
-                                       final MeshPayload.Quad face, final int column, final int row) {
+                                       final MeshPayload.Quad face, final int column, final int row,
+                                       final int faceBrightness) {
         final int axis = face.direction() / 2;
         final int u = (axis + 1) % 3;
         final int v = (axis + 2) % 3;
         final int corners = face.cornerLights();
         final int ambient = face.ambientOcclusion();
-        final int baseBrightness = switch (quad.direction()) {
-            case DOWN -> 128; case UP -> 255; case NORTH, SOUTH -> 204; case WEST, EAST -> 153;
-        };
+        if (ambient == 0 && corners == (corners & 255) * 0x01010101) {
+            // emit already reset every vertex brightness to the cardinal shade.
+            instance.setLightCoords(packedLight(corners & 255));
+            return;
+        }
         for (int vertex = 0; vertex < 4; vertex++) {
             final var position = quad.position(vertex);
             final float tu = Math.clamp((column + component(position, u)) / face.width(), 0, 1);
@@ -208,7 +237,7 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
             final float shade = interpolate(ambient & 3, ambient >>> 2 & 3, ambient >>> 4 & 3,
                     ambient >>> 6 & 3, tu, tv);
             instance.setLightCoords(vertex, packedLight(sky << 4 | block));
-            instance.setBrightness(vertex, (short) Math.clamp(Math.round(baseBrightness * (1 - 0.14f * shade)),
+            instance.setBrightness(vertex, (short) Math.clamp(Math.round(faceBrightness * (1 - 0.20f * shade)),
                     0, 255));
         }
     }
@@ -225,7 +254,7 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
     private static void renderFluid(final ChunkBuildBuffers buffers, final BuiltSectionInfo.Builder info,
                                     final TranslucentGeometryCollector collector, final QuadInstance instance,
                                     final RemoteTintView view, final FluidModel model, final int visibleFaces,
-                                    final int fluidHeights,
+                                    final int fluidHeights, final int fluidLight,
                                     final int x, final int y, final int z) {
         int color = -1;
         if (model.tintSource() != null) {
@@ -242,9 +271,9 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
             final TextureAtlasSprite sprite = material.sprite();
             final BakedQuad quad = fluidQuad(side, fluidHeights, material);
             info.addSprite(sprite);
-            instance.setBrightness((short) switch (side) {
-                case DOWN -> 128; case UP -> 255; case NORTH, SOUTH -> 204; case WEST, EAST -> 153;
-            });
+            instance.setLightCoords(packedLight(fluidLight));
+            instance.setBrightness((short) Math.clamp(Math.round(view.cardinalLighting()
+                    .byFace(side) * 255), 0, 255));
             buffers.asVanillaSectionBuilder(DefaultMaterials.forChunkLayer(model.layer()), collector)
                     .addQuad(x, y, z, quad, instance);
         }
@@ -284,16 +313,19 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
 
     private static final class RemoteTintView implements BlockAndTintGetter {
         private final ClientLevel level;
+        private final LevelColorCache colors;
+
         private BlockState state;
         private BlockPos position;
-        private Biome biome;
 
-        private RemoteTintView(final ClientLevel level) { this.level = level; }
+        private RemoteTintView(final ClientLevel level, final LevelColorCache colors) {
+            this.level = level;
+            this.colors = colors;
+        }
 
-        private void set(final BlockState state, final BlockPos position, final Biome biome) {
+        private void set(final BlockState state, final BlockPos position) {
             this.state = state;
             this.position = position;
-            this.biome = biome;
         }
 
         @Override public int getHeight() { return this.level.getHeight(); }
@@ -305,22 +337,31 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
         @Override public @NonNull FluidState getFluidState(final @NonNull BlockPos pos) { return this.getBlockState(pos).getFluidState(); }
         @Override public @NonNull LevelLightEngine getLightEngine() { return this.level.getLightEngine(); }
         @Override public @NonNull CardinalLighting cardinalLighting() { return this.level.cardinalLighting(); }
-        @Override public int getBlockTint(final BlockPos pos, final ColorResolver resolver) {
-            return resolver.getColor(this.biome, pos.getX(), pos.getZ());
+        @Override
+        public int getBlockTint(final @NonNull BlockPos pos,
+                                final @NonNull ColorResolver resolver) {
+            return this.colors.getColor(resolver, pos.getX(), pos.getY(), pos.getZ());
         }
     }
 
     public static final class RemoteBuildOutput extends ChunkBuildOutput {
         private final long revision;
+        private final long biomeGeneration;
+        private final MeshyClient.SectionData source;
+        public MeshyClient.SectionData source() { return source; }
 
         private RemoteBuildOutput(final RenderSection section, final int frame,
                                   final TranslucentData translucent, final BuiltSectionInfo info,
                                   final Map<TerrainRenderPass, BuiltSectionMeshParts> meshes,
-                                  final boolean blocking, final long capture, final long revision) {
+                                  final boolean blocking, final long capture, final long revision,
+                                  final long biomeGeneration, final MeshyClient.SectionData source) {
             super(section, frame, translucent, info, meshes, blocking, capture);
             this.revision = revision;
+            this.biomeGeneration = biomeGeneration;
+            this.source = source;
         }
 
+        public long biomeGeneration() { return this.biomeGeneration; }
         public long revision() { return this.revision; }
     }
 }
