@@ -2,5 +2,6 @@
 streaming = true
 section_deltas = true
 persistent_cache = true
-# Optional client memory tradeoff. Measure rebuild time before enabling.
-packed_quads = false
+# Pack retained client faces. Disable only for rebuild profiling.
+packed_quads = true
+bandwidth_debug = false

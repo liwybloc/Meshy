@@ -1,5 +1,6 @@
 package me.lilyorb.meshy.client.render.sodium;
 
+import me.lilyorb.meshy.mesh.PackedBiomes;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -67,7 +68,7 @@ public record NativeBiomeSnapshot(List<Source> sections) {
         }
     }
 
-    public record Source(PalettedContainerRO<Holder<Biome>> nativeData, int[] remoteData) {
+    public record Source(PalettedContainerRO<Holder<Biome>> nativeData, PackedBiomes remoteData) {
         public boolean matches(final Source other, final Registry<Biome> registry) {
             if (this.equals(other)) return true;
             if (this.uniform() && other.uniform()) return this.id(0, registry) == other.id(0, registry);
@@ -82,12 +83,12 @@ public record NativeBiomeSnapshot(List<Source> sections) {
 
         private boolean uniform() {
             return this.nativeData != null ? this.nativeData.bitsPerEntry() == 0
-                    : this.remoteData == null || this.remoteData.length == 1;
+                    : this.remoteData == null || this.remoteData.uniform();
         }
 
         private int id(final int cell, final Registry<Biome> registry) {
             if (this.nativeData != null) return registry.getId(this.nativeData.get(cell & 15, cell >> 8, cell >> 4 & 15).value());
-            return this.remoteData == null ? -1 : this.remoteData[this.remoteData.length == 1 ? 0 : cell];
+            return this.remoteData == null ? -1 : this.remoteData.get(cell);
         }
     }
 }

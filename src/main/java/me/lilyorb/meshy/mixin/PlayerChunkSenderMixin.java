@@ -5,6 +5,9 @@ import java.util.List;
 
 import it.unimi.dsi.fastutil.longs.LongSet;
 import me.lilyorb.meshy.Meshy;
+import me.lilyorb.meshy.server.diagnostics.BandwidthDebug;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -18,6 +21,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -56,6 +60,14 @@ public class PlayerChunkSenderMixin {
     @Inject(method = "dropChunk", at = @At("RETURN"))
     private void meshy$dropMesh(final ServerPlayer player, final ChunkPos pos, final CallbackInfo info) {
         Meshy.dropChunk(player, pos);
+    }
+
+    @ModifyArg(method = "sendChunk", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/server/network/ServerGamePacketListenerImpl;send(Lnet/minecraft/network/protocol/Packet;)V"),
+            index = 0)
+    private static Packet<?> meshy$measureFull(final Packet<?> packet) {
+        if (packet instanceof final ClientboundLevelChunkWithLightPacket full) BandwidthDebug.full(full);
+        return packet;
     }
 
     @Inject(method = "sendChunk", at = @At("HEAD"), cancellable = true)

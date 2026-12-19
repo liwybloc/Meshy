@@ -149,7 +149,7 @@ public final class MeshParityAudit {
                 final var nativeSection = chunk.getSection(level.getSectionIndexFromSectionY(data.y()));
                 for (int i=0; i<4096; i++) {
                     final int id = registry.getId(nativeSection.getBiome(i&15,i>>>8,i>>>4&15).value());
-                    final int remote = data.biomes()[data.biomes().length == 1 ? 0 : i];
+                    final int remote = data.field().get(i);
                     if (id != remote) {
                         failure = "Biome mismatch at " + (x*16+(i&15)) + "," + (data.y()*16+(i>>>8))
                                 + "," + (z*16+(i>>>4&15)) + " expected " + id + " received " + remote;
@@ -173,7 +173,7 @@ public final class MeshParityAudit {
                     failure = "Native reference unavailable at section " + y;
                     return;
                 }
-                final var model = new MeshyClient.SectionData(data.quads(),data.models(),data.biomes());
+                final var model = new MeshyClient.SectionData(data.quads(),data.models(),data.field());
                 final var production = ((RemoteTaskFactory)manager).meshy$createRemote(section,0,false,0,
                         request.revision(),model);
                 schedule(manager,reference,y,false,section);

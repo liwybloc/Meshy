@@ -46,7 +46,7 @@ public abstract class RemoteBiomeMixin {
             return;
         }
 
-        final int[] biomeIds = MeshyClient.biomeIdsAt(
+        final var biomeIds = MeshyClient.biomeIdsAt(
                 pos.x(), pos.y(), pos.z()
         );
 
@@ -55,15 +55,15 @@ public abstract class RemoteBiomeMixin {
         final var registry = level.registryAccess()
                 .lookupOrThrow(Registries.BIOME);
 
-        final var first = registry.get(biomeIds[0]);
+        final var first = registry.get(biomeIds.get(0));
         if (first.isEmpty()) return;
         final PalettedContainer<Holder<Biome>> container = PalettedContainerFactory.create(registry)
                 .createForBiomes().recreate(first.get(), 0);
-        if (biomeIds.length != 1) {
+        if (!biomeIds.uniform()) {
             final var palette = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<Holder<Biome>>();
             for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-                final int id = SectionBiomes.get(biomeIds, x, y, z);
-                if (id == biomeIds[0]) continue;
+                final int id = biomeIds.get(SectionBiomes.index(x, y, z));
+                if (id == biomeIds.get(0)) continue;
                 Holder<Biome> biome = palette.get(id);
                 if (biome == null) {
                     biome = registry.get(id).orElse(null);

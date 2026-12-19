@@ -11,7 +11,7 @@ public final class MeshDigest {
             value = (value ^ payload.sectionY()) * 0x100000001b3L;
             value = (value ^ payload.part()) * 0x100000001b3L;
             value = (value ^ (payload.last() ? 1 : 0)) * 0x100000001b3L;
-            value = (value ^ java.util.Arrays.hashCode(payload.biomeIds())) * 0x100000001b3L;
+            value = (value ^ payload.biomeHash()) * 0x100000001b3L;
             value = (value ^ payload.quads().hashCode()) * 0x100000001b3L;
             value = (value ^ payload.models().hashCode()) * 0x100000001b3L;
         }

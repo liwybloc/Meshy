@@ -31,6 +31,8 @@ dependencies {
 
     // freecam non-slug or wahtever
     runtimeOnly "maven.modrinth:XeEZ3fK2:${project.freecam_artifact_version}"
+    // spark non-slug .. or wahtever
+    runtimeOnly "maven.modrinth:l6YH9Als:Sfi1IoBO"
 
     runtimeOnly "maven.modrinth:iris:${project.iris_version}"
 

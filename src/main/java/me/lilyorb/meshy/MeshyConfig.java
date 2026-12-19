@@ -33,7 +33,7 @@ public final class MeshyConfig {
     }
 
     public static boolean packedQuads() {
-        return config != null && Boolean.TRUE.equals(config.getBoolean("packed_quads"));
+        return config == null || !Boolean.FALSE.equals(config.getBoolean("packed_quads"));
     }
 
     public static boolean enabled(final String feature) {

@@ -14,6 +14,7 @@ public final class BuildReceipts {
         private final int minY;
         private final long all;
         private long remaining;
+        private int scheduledTicks = -1;
 
         private Pending(final long revision, final long ticket, final int minY, final int count) {
             if (count < 1 || count > MeshPayload.MAX_SECTIONS || revision < 0 || ticket <= 0
@@ -41,6 +42,24 @@ public final class BuildReceipts {
         if (state.remaining == 0) ready.add(pos);
     }
 
+    public void scheduled(final ChunkPos pos, final long revision) {
+        final Pending state = pending.get(pos);
+        if (state != null && state.revision == revision && state.scheduledTicks < 0) state.scheduledTicks = 0;
+    }
+
+    public void tick() {
+        if (pending.isEmpty()) return;
+        for (final var entry : pending.entrySet()) {
+            final Pending state = entry.getValue();
+            if (state.scheduledTicks < 0 || state.remaining == 0) continue;
+            if (++state.scheduledTicks < 40) continue;
+            state.remaining = 0;
+            ready.add(entry.getKey());
+        }
+    }
+
+    public int size() { return pending.size(); }
+
     public boolean hasReady() { return !ready.isEmpty(); }
 
     public void flush(final java.util.function.Consumer<MeshReadyPayload> send) {
@@ -65,6 +84,9 @@ public final class BuildReceipts {
 
     public void resetUploads() {
         ready.clear();
-        for (final Pending state : pending.values()) state.remaining = state.all;
+        for (final Pending state : pending.values()) {
+            state.remaining = state.all;
+            state.scheduledTicks = -1;
+        }
     }
 }

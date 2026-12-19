@@ -1,5 +1,6 @@
 package me.lilyorb.meshy.network;
 
+import me.lilyorb.meshy.mesh.PackedBiomes;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -44,7 +45,7 @@ public record MeshBatchPayload(long base, int sections, int offset, int total, l
     private static int bound(final MeshPayload p) {
         if (p.quads().size() > MeshPayload.MAX_QUADS || p.models().size() > 4096)
             throw new IllegalArgumentException("Oversize part");
-        final int biomes = p.biomeIds() != null && p.biomeIds().length > 1 ? 18432 : 0;
+        final int biomes = p.mixedBiomes() ? 18432 : 0;
         return 64 + biomes + 20 * p.quads().size() + 25 * p.models().size();
     }
 
@@ -81,17 +82,17 @@ public record MeshBatchPayload(long base, int sections, int offset, int total, l
         b.writeVarInt(first.chunkZ());
         b.writeVarLong(first.revision());
         int expectedY = 0;
-        int[] previous = null;
+        MeshPayload previous = null;
         for (final MeshPayload piece : pieces) {
             piece.checkHeader();
             final int deltaY = piece.sectionY() - expectedY;
             b.writeVarInt(deltaY << 1 ^ deltaY >> 31);
             expectedY = piece.sectionY() + (piece.last() ? 1 : 0);
-            final boolean inherit = previous != null && java.util.Arrays.equals(previous, piece.biomeIds());
+            final boolean inherit = piece.part() == 0 && previous != null && previous.sameBiomes(piece);
             final boolean empty = inherit && piece.last() && piece.quads().isEmpty() && piece.models().isEmpty();
             b.writeByte(piece.part() | (piece.last() ? 4 : 0) | (inherit ? 8 : 0) | (empty ? 16 : 0));
             if (!empty) piece.writeBody(b, inherit);
-            if (piece.part() == 0) previous = piece.biomeIds();
+            if (piece.part() == 0) previous = piece;
         }
     }
 
@@ -113,7 +114,7 @@ public record MeshBatchPayload(long base, int sections, int offset, int total, l
         final List<MeshPayload> pieces = new ArrayList<>(count);
         int budget = LIMIT - 32;
         int expectedY = 0;
-        int[] previous = null;
+        PackedBiomes previous = null;
         for (int i = 0; i < count; i++) {
             final int encoded = b.readVarInt();
             final int y = expectedY + ((encoded >>> 1) ^ -(encoded & 1));
@@ -124,9 +125,9 @@ public record MeshBatchPayload(long base, int sections, int offset, int total, l
             final boolean inherit = (flags & 8) != 0;
             if (flags > 15 && flags != 28 || inherit && (previous == null || part != 0) || !last && part == MeshPayload.MAX_PARTS - 1)
                 throw new IllegalArgumentException("Invalid batch flags");
-            if (flags == 28) pieces.add(new MeshPayload(x, z, y, revision, 0, true, previous, List.of(), List.of()));
+            if (flags == 28) pieces.add(new MeshPayload(x, z, y, revision, 0, true, null, List.of(), List.of(), previous));
             else pieces.add(MeshPayload.readBody(b, x, z, y, revision, part, last, inherit ? previous : null));
-            if (part == 0) previous = pieces.getLast().biomeIds();
+            if (part == 0) previous = pieces.getLast().packed();
             budget -= bound(pieces.getLast());
             if (budget < 0 || b.readerIndex() - before > LIMIT) throw new IllegalArgumentException("Oversize batch");
         }

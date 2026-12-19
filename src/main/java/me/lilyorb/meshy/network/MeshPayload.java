@@ -1,6 +1,7 @@
 package me.lilyorb.meshy.network;
 
 import me.lilyorb.meshy.mesh.SectionBiomes;
+import me.lilyorb.meshy.mesh.PackedBiomes;
 import java.util.*;
 
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
@@ -13,7 +14,7 @@ import net.minecraft.resources.Identifier;
 import org.jspecify.annotations.NonNull;
 
 public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, int part, boolean last, int[] biomeIds,
-                          List<Quad> quads, List<ModelBlock> models) implements CustomPacketPayload {
+                          List<Quad> quads, List<ModelBlock> models, PackedBiomes packed) implements CustomPacketPayload {
     public static final Type<MeshPayload> TYPE = new Type<>(Identifier.fromNamespaceAndPath("meshy", "chunk_mesh"));
     public static final StreamCodec<RegistryFriendlyByteBuf, MeshPayload> CODEC =
             StreamCodec.of((buffer, payload) -> payload.write(buffer), MeshPayload::read);
@@ -23,10 +24,47 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
     public static final int MAX_PARTS = 4;
     public static final int MAX_SECTIONS = 64;
 
+    public MeshPayload(final int chunkX, final int chunkZ, final int sectionY, final long revision, final int part,
+                       final boolean last, final int[] biomeIds, final List<Quad> quads, final List<ModelBlock> models) {
+        this(chunkX, chunkZ, sectionY, revision, part, last, biomeIds, quads, models, null);
+    }
+
     public MeshPayload {
+        if (packed != null && biomeIds != null) throw new IllegalArgumentException("Duplicate biome field");
         if (biomeIds != null) biomeIds = SectionBiomes.compact(biomeIds);
     }
 
+
+    public int[] biomeIds() {
+        return packed == null ? biomeIds : packed.unpack();
+    }
+
+    public boolean hasBiomes() {
+        return packed != null || biomeIds != null;
+    }
+
+    public int biomeHash() {
+        return packed == null ? Arrays.hashCode(biomeIds) : packed.arrayHash();
+    }
+
+    public PackedBiomes field() {
+        if (packed != null || biomeIds == null) return packed;
+        return biomeIds.length == 1 ? PackedBiomes.single(biomeIds[0]) : new PackedBiomes(biomeIds);
+    }
+
+    public int uniformBiome() {
+        if (!hasBiomes() || mixedBiomes()) throw new IllegalStateException("Expected a uniform biome field");
+        return biome(0);
+    }
+
+    public boolean mixedBiomes() {
+        return packed == null ? biomeIds != null && biomeIds.length > 1 : !packed.uniform();
+    }
+
+    public boolean sameBiomes(final MeshPayload other) {
+        if (packed != null && other.packed != null) return packed.equals(other.packed);
+        return Arrays.equals(biomeIds(), other.biomeIds());
+    }
 
     private static MeshPayload read(final RegistryFriendlyByteBuf buffer) {
         final int chunkX = buffer.readVarInt();
@@ -46,7 +84,7 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
 
     static MeshPayload readBody(final RegistryFriendlyByteBuf buffer, final int chunkX, final int chunkZ,
                                 final int sectionY, final long revision, final int part, final boolean last,
-                                final int[] inherited) {
+                                final PackedBiomes inherited) {
         final int paletteSize = buffer.readVarInt();
         if (paletteSize < 0 || paletteSize > 4096) {
             throw new IllegalArgumentException("Invalid mesh palette size: " + paletteSize);
@@ -126,10 +164,10 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
             validate(model);
             models.add(model);
         }
-        final int[] biomeIds = part != 0 ? null : inherited == null ? readBiomes(buffer) : inherited;
-        return new MeshPayload(chunkX, chunkZ, sectionY, revision, part, last, biomeIds,
+        final PackedBiomes field = part != 0 ? null : inherited == null ? readBiomes(buffer) : inherited;
+        return new MeshPayload(chunkX, chunkZ, sectionY, revision, part, last, null,
                 count == 0 ? List.of() : new DecodedFaces(quads, area),
-                modelCount == 0 ? List.of() : Collections.unmodifiableList(models));
+                modelCount == 0 ? List.of() : Collections.unmodifiableList(models), field);
     }
 
     private void write(final RegistryFriendlyByteBuf buffer) {
@@ -145,7 +183,7 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
 
     void checkHeader() {
         if (revision < 0 || part < 0 || part >= MAX_PARTS || quads.size() > MAX_QUADS
-                || models.size() > MAX_QUADS || (biomeIds == null) == (part == 0)
+                || models.size() > MAX_QUADS || (biomeIds == null && packed == null) == (part == 0)
                 || !last && part == MAX_PARTS - 1) throw new IllegalArgumentException("Invalid mesh header");
     }
 
@@ -154,13 +192,13 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
             buffer.writeByte(0);
             buffer.writeByte(0);
             buffer.writeByte(0);
-            if (part == 0 && !inherit) writeBiomes(buffer, biomeIds);
+            if (part == 0 && !inherit) writeBiomes(buffer);
             return;
         }
         final Int2IntOpenHashMap palette = writePalette(buffer);
         final int stateCount = palette == null ? 1 : palette.size();
         writeDescriptors(buffer, palette, stateCount);
-        if (part == 0 && !inherit) writeBiomes(buffer, biomeIds);
+        if (part == 0 && !inherit) writeBiomes(buffer);
     }
 
     private Int2IntOpenHashMap writePalette(final RegistryFriendlyByteBuf buffer) {
@@ -263,7 +301,7 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
         return code - 1;
     }
 
-    private static int[] readBiomes(final FriendlyByteBuf buffer) {
+    private static PackedBiomes readBiomes(final FriendlyByteBuf buffer) {
         final int header = buffer.readVarInt();
         final boolean repeated = (header & 8192) != 0;
         final int paletteSize = header & ~8192;
@@ -272,59 +310,29 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
         }
 
         if (paletteSize > buffer.readableBytes()) throw new IllegalArgumentException("Truncated biome palette");
+        if (paletteSize == 1) return PackedBiomes.single(buffer.readVarInt());
         final int[] palette = new int[paletteSize];
         for (int i = 0; i < paletteSize; i++) {
             palette[i] = buffer.readVarInt();
             if (palette[i] < 0 || palette[i] > 1_000_000) throw new IllegalArgumentException("Invalid biome registry ID");
         }
 
-        if (paletteSize == 1) {
-            return palette;
-        }
-
-        final int bits = 32 - Integer.numberOfLeadingZeros(paletteSize - 1);
-        final int mask = (1 << bits) - 1;
-
-        int accumulator = 0, availableBits = 0;
-
+        final int bits = Integer.SIZE - Integer.numberOfLeadingZeros(paletteSize - 1);
         final int cells = repeated ? 256 : 4096;
         if (buffer.readableBytes() < cells * bits / 8) throw new IllegalArgumentException("Truncated biome indices");
-        final int[] biomeIds = new int[4096];
-        for (int i = 0; i < cells; i++) {
-            while (availableBits < bits) {
-                accumulator |= buffer.readUnsignedByte() << availableBits;
-                availableBits += 8;
-            }
-
-            final int index = accumulator & mask;
-
-            if (index >= paletteSize) {
-                throw new IllegalArgumentException("Invalid biome palette index: " + index);
-            }
-
-            biomeIds[i] = palette[index];
-
-            accumulator >>>= bits;
-            availableBits -= bits;
-        }
-
-        if (repeated) {
-            for (int offset = 256; offset < 4096; offset *= 2)
-                System.arraycopy(biomeIds, 0, biomeIds, offset, offset);
-        }
-        return biomeIds;
+        return PackedBiomes.decode(palette, repeated, buffer::readUnsignedByte);
     }
 
-    private static void writeBiomes(final FriendlyByteBuf buffer, final int[] biomeIds) {
-        final int first = biomeIds[0];
-        boolean uniform = true;
-        for (final int id : biomeIds) {
-            uniform &= id == first;
-            if (id < 0 || id > 1_000_000) throw new IllegalArgumentException("Invalid biome registry ID");
-        }
-        if (uniform) {
+    private int biome(final int cell) {
+        final int id = packed == null ? biomeIds[cell] : packed.get(cell);
+        if (id < 0 || id > 1_000_000) throw new IllegalArgumentException("Invalid biome registry ID");
+        return id;
+    }
+
+    private void writeBiomes(final FriendlyByteBuf buffer) {
+        if (!mixedBiomes()) {
             buffer.writeVarInt(1);
-            buffer.writeVarInt(first);
+            buffer.writeVarInt(biome(0));
             return;
         }
 
@@ -333,10 +341,11 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
 
         final IntArrayList palette = new IntArrayList();
 
-        final boolean repeated = Arrays.equals(biomeIds, 0, 3840, biomeIds, 256, 4096);
+        final boolean repeated = packed == null ? Arrays.equals(biomeIds, 0, 3840, biomeIds, 256, 4096)
+                : packed.repeatedLayers();
         final int cells = repeated ? 256 : 4096;
         for (int i = 0; i < cells; i++) {
-            final int biomeId = biomeIds[i];
+            final int biomeId = biome(i);
             int index = lookup.get(biomeId);
 
             if (index == -1) {
@@ -356,7 +365,7 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
         int accumulator = 0, availableBits = 0;
 
         for (int i = 0; i < cells; i++) {
-            final int index = lookup.get(biomeIds[i]);
+            final int index = lookup.get(biome(i));
             accumulator |= index << availableBits;
             availableBits += bits;
 

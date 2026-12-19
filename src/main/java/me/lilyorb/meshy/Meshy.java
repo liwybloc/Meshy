@@ -1,12 +1,12 @@
 package me.lilyorb.meshy;
 
 import java.util.HashMap;
-import java.lang.ref.WeakReference;
 import me.lilyorb.meshy.server.SectionDelta;
 import me.lilyorb.meshy.server.QueuedMeshJob;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -29,6 +29,7 @@ import me.lilyorb.meshy.network.MeshReadyPayload;
 import me.lilyorb.meshy.server.cache.PersistentMeshCache;
 import me.lilyorb.meshy.server.StreamingMetrics;
 import me.lilyorb.meshy.server.MeshParityCommand;
+import me.lilyorb.meshy.server.diagnostics.BandwidthDebug;
 import me.lilyorb.meshy.server.MeshGeneration;
 import me.lilyorb.meshy.server.MeshGeneration.PreparedChunk;
 import me.lilyorb.meshy.server.MeshGeneration.SectionSnapshot;
@@ -76,6 +77,7 @@ public final class Meshy implements ModInitializer {
         PayloadTypeRegistry.serverboundPlay().register(MeshCapabilitiesPayload.TYPE, MeshCapabilitiesPayload.CODEC);
         PayloadTypeRegistry.serverboundPlay().register(MeshReadyPayload.TYPE, MeshReadyPayload.CODEC);
         MeshParityCommand.register();
+        BandwidthDebug.register();
         ServerPlayNetworking.registerGlobalReceiver(MeshReadyPayload.TYPE, (payload, context) ->
                 context.server().execute(() -> {
                     final ServerPlayer player = context.player();
@@ -104,7 +106,8 @@ public final class Meshy implements ModInitializer {
                 }));
         ServerChunkEvents.CHUNK_LOAD.register((level, chunk, _) -> neighborsChanged(level, chunk.getPos()));
         ServerChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> neighborsChanged(level, chunk.getPos()));
-        ServerLifecycleEvents.SERVER_STARTED.register(_ -> {
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            BandwidthDebug.onStart(server);
             final int count = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1));
             workers = new ThreadPoolExecutor(count, count, 0, TimeUnit.MILLISECONDS,
                     new ArrayBlockingQueue<>(count * 2), task -> {
@@ -114,6 +117,7 @@ public final class Meshy implements ModInitializer {
                     });
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(_ -> {
+            BandwidthDebug.close();
             if (workers != null) {
                 for (final Runnable pending : workers.shutdownNow()) {
                     if (pending instanceof final QueuedMeshJob<?> job) job.cancel(false);
@@ -164,29 +168,27 @@ public final class Meshy implements ModInitializer {
         final Map<Long, SentChunk> chunks = SENT.computeIfAbsent(player, ignored -> new HashMap<>());
         final var ready = READY.get(player);
         if (ready != null) ready.remove(pos.pack());
-        if (near(player, pos) || chunk.getSections().length > MeshPayload.MAX_SECTIONS) {
+        final boolean nearby = near(player, pos);
+        final CompletableFuture<PreparedChunk> job = nearby || chunk.getSections().length > MeshPayload.MAX_SECTIONS
+                ? null : request(level, chunk);
+        final PreparedChunk prepared = job == null || !job.isDone() || job.isCompletedExceptionally()
+                ? null : job.getNow(null);
+        if (prepared == null || prepared.revision() != auditRevision(level, pos)) {
             final SentChunk previous = chunks.put(pos.pack(), new SentChunk(level, Representation.FULL, -1));
             StreamingMetrics.fullSent();
-            if (previous != null && previous.level() == level) sendUnload(player,pos,previous);
-            if (previous != null && previous.representation() == Representation.FULL
+            if (previous != null && previous.level() == level) sendUnload(player, pos, previous);
+            if (nearby && previous != null && previous.representation() == Representation.FULL
                     && previous.ticket() == 0 && previous.level() == level) {
                 LOGGER.info("Vanilla resent nearby chunk {} to {} while Meshy tracking still marked it FULL",
                         pos, player.getName().getString());
             }
             return false;
         }
-        final CompletableFuture<PreparedChunk> job = request(level, chunk);
-        if (job == null || job.isCompletedExceptionally() || !job.isDone()) {
-            final var old = chunks.put(pos.pack(), new SentChunk(level, Representation.FULL, -1));
-            if (old != null && old.level() == level) sendUnload(player,pos,old);
-            return false;
-        }
-        final PreparedChunk prepared = job.getNow(null);
-        if (prepared == null || prepared.revision() != auditRevision(level, pos)) return false;
-        sendMesh(player, pos, SectionDelta.full(prepared), 0);
-        sendLight(player, level, pos, false);
+        final List<MeshBatchPayload> batches = sendMesh(player, pos, SectionDelta.full(prepared), 0);
+        final ClientboundLightUpdatePacket light = sendLight(player, level, pos, false);
+        BandwidthDebug.remote(level, chunk, batches, light);
         chunks.put(pos.pack(), new SentChunk(level, Representation.MESH, prepared.revision(), 0,
-                new WeakReference<>(prepared)));
+                new SectionDelta.Base(prepared)));
         return true;
     }
 
@@ -197,7 +199,7 @@ public final class Meshy implements ModInitializer {
             final SentChunk current = chunks.get(pos.pack());
             if (current != null && current.level() == player.level()
                     && current.representation() == Representation.MESH) {
-                sendLight(player, player.level(), pos, true);
+                BandwidthDebug.light(sendLight(player, player.level(), pos, true));
             }
             return;
         }
@@ -210,7 +212,12 @@ public final class Meshy implements ModInitializer {
     private static void sendUnload(final ServerPlayer player, final ChunkPos pos, final SentChunk previous) {
         if (previous == null || disabled(player) || previous.representation() != Representation.MESH
                 && previous.ticket() == 0) return;
-        ServerPlayNetworking.send(player, new MeshControlPayload(pos.x(), pos.z(), previous.revision(), true, 0));
+        sendControl(player, new MeshControlPayload(pos.x(), pos.z(), previous.revision(), true, 0));
+    }
+
+    private static void sendControl(final ServerPlayer player, final MeshControlPayload packet) {
+        ServerPlayNetworking.send(player, packet);
+        BandwidthDebug.control(packet);
         StreamingMetrics.unload();
     }
 
@@ -262,6 +269,7 @@ public final class Meshy implements ModInitializer {
     }
 
     private static void tick(final MinecraftServer server) {
+        BandwidthDebug.tick();
         applyLightChanges();
         for (final ServerPlayer player : server.getPlayerList().getPlayers()) {
             if (disabled(player)) {
@@ -297,15 +305,14 @@ public final class Meshy implements ModInitializer {
                     if (current.representation() == Representation.MESH) {
                         final LevelChunk chunk = level.getChunkSource().getChunkNow(pos.x(), pos.z());
                         if (chunk != null) {
-                            player.connection.send(new ClientboundLevelChunkWithLightPacket(
-                                    chunk, level.getLightEngine(), null, null));
+                            sendFull(player, level, chunk);
                             StreamingMetrics.fullSent();
                             StreamingMetrics.promotion();
-                            ServerPlayNetworking.send(player, mcp);
+                            sendControl(player, mcp);
                             entry.setValue(new SentChunk(level, Representation.FULL, -1));
                         }
                     } else if (current.ticket() > 0) {
-                        ServerPlayNetworking.send(player, mcp);
+                        sendControl(player, mcp);
                         final Map<Long, Long> ready = READY.get(player);
                         if (ready != null) ready.remove(pos.pack());
                         entry.setValue(new SentChunk(level, Representation.FULL, -1));
@@ -315,22 +322,15 @@ public final class Meshy implements ModInitializer {
                 final WorldMeshes world = WORLDS.computeIfAbsent(level, ignored -> new WorldMeshes());
                 if (current.representation() == Representation.MESH
                         && current.revision() == world.revision(pos.pack())) continue;
-                if (current.representation() == Representation.FULL && current.ticket() > 0
-                        && current.revision() == world.revision(pos.pack())) {
+                final boolean waiting = current.ticket() != 0;
+                if (waiting) {
                     final Map<Long, Long> ready = READY.get(player);
-                    if (ready != null && ready.getOrDefault(pos.pack(), -1L) == current.ticket()) {
-                        player.connection.send(new ClientboundForgetLevelChunkPacket(pos));
-                        sendLight(player, level, pos, false);
-                        StreamingMetrics.demotion();
-                        ready.remove(pos.pack());
-                        entry.setValue(new SentChunk(level, Representation.MESH, current.revision(), 0,
-                                current.sent()));
+                    if (ready == null || ready.getOrDefault(pos.pack(), -1L) != current.ticket()) continue;
+                    if (current.revision() == world.revision(pos.pack())) {
+                        finishDemotion(player, level, pos);
+                        entry.setValue(new SentChunk(level, Representation.MESH, current.revision(), 0, current.sent()));
+                        continue;
                     }
-                    continue;
-                }
-                if (current.ticket() > 0) {
-                    final Map<Long, Long> ready = READY.get(player);
-                    if (ready != null) ready.remove(entry.getKey());
                 }
                 final LevelChunk chunk = level.getChunkSource().getChunkNow(pos.x(), pos.z());
                 if (chunk == null) continue;
@@ -338,9 +338,9 @@ public final class Meshy implements ModInitializer {
                 if (job == null || !job.isDone()) continue;
                 if (job.isCompletedExceptionally()) {
                     if (current.representation() == Representation.MESH || current.ticket() != 0) {
-                        player.connection.send(new ClientboundLevelChunkWithLightPacket(
-                                chunk, level.getLightEngine(), null, null));
+                        sendFull(player, level, chunk);
                         sendUnload(player,pos,current);
+                        if (waiting) READY.get(player).remove(pos.pack());
                         entry.setValue(new SentChunk(level,Representation.FULL,-1));
                         StreamingMetrics.fullSent();
                     }
@@ -348,26 +348,28 @@ public final class Meshy implements ModInitializer {
                 }
                 final PreparedChunk prepared = job.getNow(null);
                 if (prepared == null || prepared.revision() != world.revision(pos.pack())) continue;
-                final boolean demoting = current.representation() == Representation.FULL;
-                final SectionDelta delta = demoting || !MeshyConfig.enabled("section_deltas") ? SectionDelta.full(prepared)
-                        : SectionDelta.between(current.sent() == null ? null : current.sent().get(), prepared);
-                if (delta.sections() == 0) {
-                    
-                    entry.setValue(new SentChunk(level, Representation.MESH, prepared.revision(), 0, current.sent()));
-                    continue;
+                final boolean begin = current.representation() == Representation.FULL && !waiting;
+                final SectionDelta delta = begin || current.sent() == null || !MeshyConfig.enabled("section_deltas")
+                        ? SectionDelta.full(prepared) : current.sent().changes(prepared);
+                final long ticket = begin ? ++nextTicket : 0;
+                if (delta.sections() != 0) {
+                    BandwidthDebug.updates(sendMesh(player, pos, delta, ticket), begin || waiting);
                 }
-                final long ticket = demoting ? ++nextTicket : 0;
-                sendMesh(player, pos, delta, ticket);
-                entry.setValue(new SentChunk(level, current.representation(), prepared.revision(),
-                        ticket, new WeakReference<>(prepared)));
+                if (waiting) finishDemotion(player, level, pos);
+                entry.setValue(new SentChunk(level, begin ? Representation.FULL : Representation.MESH,
+                        prepared.revision(), ticket, delta.sent(prepared)));
             }
         }
-        if (server.getTickCount() % 600 == 0) {
+        if (server.getTickCount() % 100 == 0) {
             WORLDS.forEach((level, world) -> {
-                final Set<Long> live = new HashSet<>(world.cache.keySet());
+                final Set<Long> live = new HashSet<>();
                 SENT.values().forEach(chunks -> chunks.forEach((key, state) -> {
-                    if (state.level() == level) live.add(key);
+                    if (state.level() == level && (state.representation() == Representation.MESH
+                            || state.ticket() != 0)) live.add(key);
                 }));
+                world.cache.entrySet().removeIf(entry -> entry.getValue().future().isDone()
+                        && !live.contains(entry.getKey()) && server.getTickCount() - entry.getValue().created() >= 100);
+                live.addAll(world.cache.keySet());
                 world.revisions.retain(live);
             });
         }
@@ -423,7 +425,7 @@ public final class Meshy implements ModInitializer {
                     () -> {
                         final long jobStart = System.nanoTime();
                         if (cacheFile == null) {
-                            final var generated = MeshGeneration.mesh(pos, minSectionY, revision, snapshot);
+                            final var generated = MeshGeneration.mesh(pos, minSectionY, revision, snapshot).compact();
                             StreamingMetrics.meshJob(System.nanoTime() - jobStart, false);
                             return generated;
                         }
@@ -432,47 +434,69 @@ public final class Meshy implements ModInitializer {
                                 cacheFile, pos, fingerprint, revision);
                         if (stored != null && stored.sectionCount() == snapshot.length
                                 && stored.payloads().getFirst().sectionY() == minSectionY) {
+                            final var loaded = new PreparedChunk(revision, stored.sectionCount(), stored.payloads()).compact();
                             StreamingMetrics.meshJob(System.nanoTime() - jobStart, true);
-                            return new PreparedChunk(revision, stored.sectionCount(), stored.payloads());
+                            return loaded;
                         }
                         final PreparedChunk prepared = MeshGeneration.mesh(pos, minSectionY, revision, snapshot);
                         PersistentMeshCache.save(cacheFile, pos, fingerprint,
                                 new PersistentMeshCache.StoredChunk(prepared.sectionCount(), prepared.payloads()));
+                        final var compact = prepared.compact();
                         StreamingMetrics.meshJob(System.nanoTime() - jobStart, false);
-                        return prepared;
+                        return compact;
                     });
             future.exceptionally(error -> {
                 if (!(error instanceof java.util.concurrent.CancellationException))
                     LOGGER.error("Failed to mesh chunk {}", pos, error);
                 return null;
             });
-            world.cache.put(key, new CacheEntry(revision, future));
+            world.cache.put(key, new CacheEntry(revision, future, level.getServer().getTickCount()));
             return future;
         } catch (final RejectedExecutionException exception) {
             return null;
         }
     }
 
-    private static void sendMesh(final ServerPlayer player, final ChunkPos pos, final SectionDelta prepared, final long ticket) {
-        for (final MeshBatchPayload batch : MeshBatchPayload.split(prepared.base(), prepared.sections(), ticket, prepared.pieces()))
-            ServerPlayNetworking.send(player, batch);
+    private static void finishDemotion(final ServerPlayer player, final ServerLevel level, final ChunkPos pos) {
+        final ClientboundForgetLevelChunkPacket forget = new ClientboundForgetLevelChunkPacket(pos);
+        player.connection.send(forget);
+        BandwidthDebug.forget(forget);
+        BandwidthDebug.light(sendLight(player, level, pos, false));
+        StreamingMetrics.demotion();
+        READY.get(player).remove(pos.pack());
+    }
+
+    private static void sendFull(final ServerPlayer player, final ServerLevel level, final LevelChunk chunk) {
+        final var packet = new ClientboundLevelChunkWithLightPacket(chunk, level.getLightEngine(), null, null);
+        player.connection.send(packet);
+        BandwidthDebug.extraFull(packet);
+    }
+
+    private static List<MeshBatchPayload> sendMesh(final ServerPlayer player, final ChunkPos pos,
+                                                   final SectionDelta prepared, final long ticket) {
+        final List<MeshBatchPayload> batches = MeshBatchPayload.split(
+                prepared.base(), prepared.sections(), ticket, prepared.pieces());
+        for (final MeshBatchPayload batch : batches) ServerPlayNetworking.send(player, batch);
         StreamingMetrics.meshSent(pos);
+        return batches;
     }
 
-    private static void sendLight(final ServerPlayer player, final ServerLevel level, final ChunkPos pos, final boolean trackedDrop) {
-        player.connection.send(new ClientboundLightUpdatePacket(pos, level.getLightEngine(), null, null));
+    private static ClientboundLightUpdatePacket sendLight(final ServerPlayer player, final ServerLevel level,
+                                                          final ChunkPos pos, final boolean trackedDrop) {
+        final var packet = new ClientboundLightUpdatePacket(pos, level.getLightEngine(), null, null);
+        player.connection.send(packet);
         StreamingMetrics.lightSent(trackedDrop);
+        return packet;
     }
-
 
     private enum Representation { FULL, MESH }
     private record SentChunk(ServerLevel level, Representation representation, long revision,
-                             long ticket, WeakReference<PreparedChunk> sent) {
+                             long ticket, SectionDelta.Base sent) {
         private SentChunk(final ServerLevel level, final Representation representation, final long revision) {
             this(level, representation, revision, 0, null);
         }
     }
-    private record CacheEntry(long revision, CompletableFuture<PreparedChunk> future) { }
+    private record CacheEntry(long revision, CompletableFuture<PreparedChunk> future, int created) { }
 
     private static final class WorldMeshes {
         private final me.lilyorb.meshy.server.RevisionLedger revisions = new me.lilyorb.meshy.server.RevisionLedger();

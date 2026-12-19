@@ -58,7 +58,8 @@ public abstract class NativeSectionManagerMixin implements me.lilyorb.meshy.clie
 
     @Redirect(method = "onSectionAdded", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/LevelChunkSection;hasOnlyAir()Z"))
     private boolean meshy$remoteNotEmpty(final LevelChunkSection section, final int x, final int y, final int z) {
-        return MeshyClient.section(x,y,z) == null && section.hasOnlyAir();
+        final var data = MeshyClient.section(x, y, z);
+        return data == null ? section.hasOnlyAir() : data.quads().isEmpty() && data.models().isEmpty();
     }
 
     @Unique
@@ -106,12 +107,15 @@ public abstract class NativeSectionManagerMixin implements me.lilyorb.meshy.clie
     private void meshy$discardStaleRemote(final java.util.ArrayList<BuilderTaskOutput> outputs,
             final CallbackInfoReturnable<java.util.List<RenderSection>> callback) {
         outputs.removeIf(output -> {
-            if (!(output instanceof final RemoteMeshTask.RemoteBuildOutput remote)) return false;
+            if (!(output instanceof ChunkBuildOutput)) return false;
             final RenderSection section = output.section;
+            if (!(output instanceof RemoteMeshTask.RemoteBuildOutput)
+                    && !MeshyClient.hasMeshChunk(section.getChunkX(), section.getChunkZ())) return false;
             if (!section.isDisposed() && getRenderSection(section.getChunkX(), section.getChunkY(),
                     section.getChunkZ()) == section) {
                 final var installed = MeshyClient.section(section.getChunkX(), section.getChunkY(), section.getChunkZ());
-                if ((installed == remote.source() || installed == null && remote.source() == MESHY_EMPTY
+                if (output instanceof final RemoteMeshTask.RemoteBuildOutput remote
+                        && (installed == remote.source() || installed == null && remote.source() == MESHY_EMPTY
                         && MeshyClient.hasMeshChunk(section.getChunkX(), section.getChunkZ()))
                         && meshy$biomeGenerations.getOrDefault(section, 0L) == remote.biomeGeneration()) return false;
                 upgradePendingUpdate(section, section.isBuilt()

@@ -277,7 +277,7 @@ public final class PersistentMeshCache {
                     }
                     else part++;
                     payloads.add(new MeshPayload(pos.x(), pos.z(), stored.sectionY(), revision,
-                            stored.part(), stored.last(), stored.biomeIds(), stored.quads(), stored.models()));
+                            stored.part(), stored.last(), null, stored.quads(), stored.models(), stored.packed()));
                 } finally {
                     buffer.release();
                 }

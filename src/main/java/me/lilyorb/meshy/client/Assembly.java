@@ -1,6 +1,7 @@
 package me.lilyorb.meshy.client;
 
 import java.util.*;
+import me.lilyorb.meshy.mesh.PackedBiomes;
 import me.lilyorb.meshy.network.*;
 
 public final class Assembly {
@@ -57,7 +58,7 @@ public final class Assembly {
                     || p.sectionY() < minY || p.sectionY() > maxY || p.sectionY() < nextY
                     || (nextPart != 0 || base == -1) && p.sectionY() != nextY
                     || p.part() >= MeshPayload.MAX_PARTS || !p.last() && p.part() == MeshPayload.MAX_PARTS - 1
-                    || p.part() != nextPart || (nextPart == 0) == (p.biomeIds() == null))
+                    || p.part() != nextPart || (nextPart == 0) != p.hasBiomes())
                 throw new IllegalArgumentException("Discontinuous section");
             nextY = p.sectionY();
             area += p.faceArea();
@@ -80,7 +81,9 @@ public final class Assembly {
         return complete == count;
     }
 
-    public record Section(int y, int[] biomes, List<MeshPayload.Quad> quads, List<MeshPayload.ModelBlock> models) {}
+    public record Section(int y, PackedBiomes field, List<MeshPayload.Quad> quads, List<MeshPayload.ModelBlock> models) {
+        public int[] biomes() { return field.unpack(); }
+    }
 
     public static List<Section> merge(final List<MeshPayload> ordered) {
         if (ordered.isEmpty()) return List.of();
@@ -106,9 +109,9 @@ public final class Assembly {
         final List<Section> result = new ArrayList<>(heads);
         for (int i = 0; i < ordered.size();) {
             final MeshPayload first = ordered.get(i++);
-            if (first.part() != 0 || first.biomeIds() == null) throw new IllegalArgumentException("Missing section head");
+            if (first.part() != 0 || !first.hasBiomes()) throw new IllegalArgumentException("Missing section head");
             if (first.last()) {
-                result.add(new Section(first.sectionY(), first.biomeIds(), first.quads(), first.models()));
+                result.add(new Section(first.sectionY(), first.field(), first.quads(), first.models()));
                 continue;
             }
             final int start = i - 1;
@@ -118,7 +121,7 @@ public final class Assembly {
                 if (i == ordered.size()) throw new IllegalArgumentException("Missing final part");
                 final MeshPayload p = ordered.get(i++);
                 if (p.chunkX() != first.chunkX() || p.chunkZ() != first.chunkZ() || p.revision() != first.revision()
-                        || p.biomeIds() != null || p.part() >= MeshPayload.MAX_PARTS
+                        || p.hasBiomes() || p.part() >= MeshPayload.MAX_PARTS
                         || p.sectionY() != first.sectionY() || p.part() != last.part() + 1)
                     throw new IllegalArgumentException("Out of order");
                 faces += p.quads().size();
@@ -127,16 +130,16 @@ public final class Assembly {
             }
             final MeshPayload.Quad[] quads = new MeshPayload.Quad[faces];
             int offset = 0;
-            final List<MeshPayload.ModelBlock> models = blocks == 0 ? List.of() : new ArrayList<>(blocks);
+            final List<MeshPayload.ModelBlock> models = blocks == 0 ? new ArrayList<>() : new ArrayList<>(blocks);
             for (int j = start; j < i; j++) {
                 final MeshPayload piece = ordered.get(j);
                 offset = piece.copyFaces(quads, offset);
                 if (!piece.models().isEmpty()) {
-                    for (final var model : piece.models()) models.add(model);
+                    models.addAll(piece.models());
                 }
             }
-            result.add(new Section(first.sectionY(), first.biomeIds(),
-                    Collections.unmodifiableList(Arrays.asList(quads)), blocks == 0 ? models : Collections.unmodifiableList(models)));
+            result.add(new Section(first.sectionY(), first.field(),
+                    List.of(quads), blocks == 0 ? models : Collections.unmodifiableList(models)));
         }
         return result;
     }

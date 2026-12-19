@@ -19,7 +19,11 @@ public abstract class NativeWorldRendererMixin implements SodiumRendererAccess {
     @Shadow private RenderSectionManager renderSectionManager;
     @Shadow private ClientLevel level;
     @Unique private RenderSectionManager meshy$manager;
-    @Unique private final Map<ChunkPos, Map<Integer, MeshyClient.SectionData>> meshy$installed = new HashMap<>();
+
+    @Inject(method = "unloadLevel", at = @At("HEAD"))
+    private void meshy$releaseManager(final CallbackInfo ci) {
+        meshy$manager = null;
+    }
 
     @Override public RenderSectionManager meshy$getSectionManager() { return this.renderSectionManager; }
 
@@ -28,58 +32,51 @@ public abstract class NativeWorldRendererMixin implements SodiumRendererAccess {
         if (level == null || renderSectionManager == null) return;
         final boolean reset = meshy$manager != renderSectionManager;
         if (reset) {
-            meshy$installed.clear();
             meshy$manager = renderSectionManager;
         }
         final var changes = MeshyClient.drainChanges(reset);
-        final var authorityChanges = MeshyClient.drainAuthorityChanges();
         if (changes.isEmpty()) return;
         final var tracker = ChunkTrackerHolder.get(level);
+        final var storage = ((RenderSectionManagerAccessor) (Object) renderSectionManager).meshy$getRenderSections();
         final Set<Long> rebuilds = new HashSet<>();
         final Set<Long> biomeRebuilds = new HashSet<>();
         final Set<Long> cloneInvalidations = new HashSet<>();
-        for (final ChunkPos pos : changes) {
-            final var old = meshy$installed.get(pos);
-            final var next = MeshyClient.meshes().get(pos);
-            if (old == next) {
-                if (next != null && authorityChanges.contains(pos)) {
-                    meshy$refreshBiomeNeighbors(pos, Map.of(), next, biomeRebuilds, cloneInvalidations);
-                    meshy$refreshFluidNeighbors(pos, Map.of(), next, rebuilds);
+        for (final var change : changes.entrySet()) {
+            final ChunkPos pos = change.getKey();
+            final var dirty = change.getValue();
+            final var next = MeshyClient.column(pos);
+            meshy$refreshFluidNeighbors(pos, dirty, rebuilds);
+            meshy$refreshBiomeNeighbors(pos, dirty, biomeRebuilds, cloneInvalidations);
+            final boolean full = level.getChunkSource().getChunk(pos.x(), pos.z(), false) != null;
+            if (next == null) {
+                if (!full) tracker.onChunkStatusRemoved(pos.x(), pos.z(), 3);
+                for (int y = level.getMinSectionY(); y <= level.getMaxSectionY(); y++) {
+                    final long key = SectionPos.asLong(pos.x(), y, pos.z());
+                    cloneInvalidations.add(key);
+                    if (full && dirty.installed()) rebuilds.add(key);
+                    if (!full && storage.hasSectionConsistent(key)) renderSectionManager.onSectionRemoved(pos.x(), y, pos.z());
                 }
                 continue;
             }
-            final boolean full = level.getChunkSource().getChunk(pos.x(), pos.z(), false) != null;
-            if (next == null) {
-                meshy$installed.remove(pos);
-                meshy$refreshFluidNeighbors(pos, old, Map.of(), rebuilds);
-                meshy$refreshBiomeNeighbors(pos, old, Map.of(), biomeRebuilds, cloneInvalidations);
-                if (!full) tracker.onChunkStatusRemoved(pos.x(), pos.z(), 3);
-                else for (final int y : old.keySet()) rebuilds.add(SectionPos.asLong(pos.x(), y, pos.z()));
-                continue;
-            }
-            if (old == null) {
+            if (!dirty.installed()) {
                 tracker.onChunkStatusAdded(pos.x(), pos.z(), 3);
-                for (final int y : next.keySet()) {
+                for (int y = level.getMinSectionY(); y <= level.getMaxSectionY(); y++) {
                     renderSectionManager.onSectionAdded(pos.x(), y, pos.z());
                     if (full) rebuilds.add(SectionPos.asLong(pos.x(), y, pos.z()));
                 }
             } else {
-                for (final int y : next.keySet()) {
-                    if (old.get(y) == next.get(y)) continue;
+                for (int y = level.getMinSectionY(); y <= level.getMaxSectionY(); y++) {
+                    if (!dirty.geometry(y)) continue;
                     rebuilds.add(SectionPos.asLong(pos.x(), y, pos.z()));
                 }
             }
-            meshy$installed.put(pos, next);
-            meshy$refreshFluidNeighbors(pos, old == null ? Map.of() : old, next, rebuilds);
-            meshy$refreshBiomeNeighbors(pos, old == null || authorityChanges.contains(pos) ? Map.of() : old, next, biomeRebuilds, cloneInvalidations);
         }
-        
-        
+
         final var factory = (me.lilyorb.meshy.client.render.sodium.RemoteTaskFactory) renderSectionManager;
         for (final long key : cloneInvalidations) factory.meshy$invalidateClone(key);
         for (final long key : biomeRebuilds) {
             final int x = SectionPos.x(key);
-            int y = SectionPos.y(key);
+            final int y = SectionPos.y(key);
             final int z = SectionPos.z(key);
             final var data = MeshyClient.section(x, y, z);
             final boolean full = level.getChunkSource().getChunk(x, z, false) != null;
@@ -90,17 +87,13 @@ public abstract class NativeWorldRendererMixin implements SodiumRendererAccess {
         MeshyClient.recordRebuildBatch(rebuilds.size());
         for (final long key : rebuilds) renderSectionManager.scheduleRebuild(SectionPos.x(key),
                 SectionPos.y(key), SectionPos.z(key), false);
+        for (final ChunkPos pos : changes.keySet()) MeshyClient.scheduled(pos);
     }
 
     @Unique
-    private void meshy$refreshFluidNeighbors(final ChunkPos pos, final Map<Integer, MeshyClient.SectionData> before,
-                                             final Map<Integer, MeshyClient.SectionData> after, final Set<Long> rebuilds) {
-        final Set<Integer> keys = before.isEmpty() ? after.keySet() : before.keySet();
-        for (final int y : keys) {
-            final var a = before.get(y);
-            final var b = after.get(y);
-            if (a == b) continue;
-            final int mask = (a == null ? 0 : a.fluids().edges()) | (b == null ? 0 : b.fluids().edges());
+    private void meshy$refreshFluidNeighbors(final ChunkPos pos, final MeshyClient.Change dirty, final Set<Long> rebuilds) {
+        for (int y = level.getMinSectionY(); y <= level.getMaxSectionY(); y++) {
+            final int mask = dirty.edges(y);
             if (mask == 0) continue;
             for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
                 if (dx == 0 && dz == 0) continue;
@@ -118,26 +111,12 @@ public abstract class NativeWorldRendererMixin implements SodiumRendererAccess {
     @Unique
     private void meshy$refreshBiomeNeighbors(
             final ChunkPos pos,
-            final Map<Integer, MeshyClient.SectionData> previous,
-            final Map<Integer, MeshyClient.SectionData> replacement,
+            final MeshyClient.Change dirty,
             final Set<Long> rebuilds, final Set<Long> cloneInvalidations
     ) {
         if (this.level.getChunkSource().getChunk(pos.x(), pos.z(), false) != null) return;
-        final Set<Integer> changed = previous.isEmpty() ? replacement.keySet() : previous.keySet();
-
-        for (final int sectionY : changed) {
-            final var oldData = previous.get(sectionY);
-            final var newData = replacement.get(sectionY);
-
-            final int[] oldBiomes =
-                    oldData == null ? null : oldData.biomeIds();
-
-            final int[] newBiomes =
-                    newData == null ? null : newData.biomeIds();
-
-            
-            if (Arrays.equals(oldBiomes, newBiomes)) continue;
-
+        for (int sectionY = level.getMinSectionY(); sectionY <= level.getMaxSectionY(); sectionY++) {
+            if (!dirty.biomes(sectionY)) continue;
             cloneInvalidations.add(SectionPos.asLong(pos.x(), sectionY, pos.z()));
             SectionBiomes.forEachNeighbor(pos.x(), sectionY, pos.z(),
                     this.level.getMinSectionY(), this.level.getMaxSectionY(), rebuilds::add);

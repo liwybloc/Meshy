@@ -2,13 +2,12 @@ package me.lilyorb.meshy.client;
 
 import me.lilyorb.meshy.mesh.SectionBiomes;
 import me.lilyorb.meshy.MeshyConfig;
-import java.util.ArrayList;
+import me.lilyorb.meshy.mesh.PackedBiomes;
+import me.lilyorb.meshy.mesh.PackedModels;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -28,38 +27,100 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import org.slf4j.LoggerFactory;
 
 public final class MeshyClient implements ClientModInitializer {
-    private static final Map<ChunkPos, Map<Integer, SectionData>> MESHES = new ConcurrentHashMap<>();
-    private static final Set<ChunkPos> CHANGED = new HashSet<>();
-    private static final Set<ChunkPos> AUTHORITY_CHANGED = new HashSet<>();
-    public static Set<ChunkPos> drainAuthorityChanges() {
-        if (AUTHORITY_CHANGED.isEmpty()) return Set.of();
-        final var result = Set.copyOf(AUTHORITY_CHANGED);
-        AUTHORITY_CHANGED.clear();
-        return result;
+    private static final Map<ChunkPos, Column> MESHES = new ConcurrentHashMap<>();
+    private static Map<ChunkPos, Change> changes = new HashMap<>();
+
+    public static final class Change {
+        private final boolean installed;
+        private final int minY;
+        private long geometry;
+        private long biomes;
+        private byte[] edges;
+
+        private Change(final boolean installed, final int minY) {
+            this.installed = installed;
+            this.minY = minY;
+        }
+
+        public boolean installed() { return installed; }
+        public boolean geometry(final int y) { return (geometry & bit(y)) != 0; }
+        public boolean biomes(final int y) { return (biomes & bit(y)) != 0; }
+
+        private long bit(final int y) {
+            final int index = y - minY;
+            return index < 0 || index >= Long.SIZE ? 0 : 1L << index;
+        }
+
+        public int edges(final int y) {
+            final int index = y - minY;
+            return edges == null || index < 0 || index >= edges.length ? 0 : edges[index];
+        }
+
+        private void record(final Column before, final Column after, final boolean authority) {
+            final int count = (before == null ? after : before).sections.length;
+            for (int i = 0; i < count; i++) {
+                final SectionData old = before == null ? null : before.sections[i];
+                final SectionData next = after == null ? null : after.sections[i];
+                if (!authority && old == next) continue;
+                if (old != next) geometry |= 1L << i;
+                if (authority || old == null || next == null || !Objects.equals(old.biomeIds(), next.biomeIds()))
+                    biomes |= 1L << i;
+                final int mask = (old == null ? 0 : old.fluids().edges()) | (next == null ? 0 : next.fluids().edges());
+                if (mask == 0) continue;
+                if (edges == null) edges = new byte[count];
+                edges[i] |= (byte) mask;
+            }
+        }
     }
-    public static Set<ChunkPos> drainChanges(final boolean reset) {
+
+    private static void changing(final ChunkPos pos, final Column before, final Column after) {
+        final Column source = before == null ? after : before;
+        changes.computeIfAbsent(pos, key -> new Change(before != null, source.minY))
+                .record(before, after, before == after);
+    }
+
+    public static Map<ChunkPos, Change> drainChanges(final boolean reset) {
         if (reset) {
             RECEIPTS.resetUploads();
-            CHANGED.addAll(MESHES.keySet());
+            for (final var entry : MESHES.entrySet()) {
+                changes.remove(entry.getKey());
+                changing(entry.getKey(), null, entry.getValue());
+            }
         }
-        if (CHANGED.isEmpty()) return Set.of();
-        final var result = Set.copyOf(CHANGED);
-        CHANGED.clear();
+        if (changes.isEmpty()) return Map.of();
+        final var result = changes;
+        changes = new HashMap<>();
         return result;
     }
-    private static final Map<ChunkPos, Map<Integer, SectionData>> MESH_VIEW =
-            Collections.unmodifiableMap(MESHES);
+
+    public static final class Column {
+        private final long revision;
+        private final int minY;
+        private final SectionData[] sections;
+
+        private Column(final long revision, final int minY, final SectionData[] sections) {
+            this.revision = revision;
+            this.minY = minY;
+            this.sections = sections;
+        }
+
+        public SectionData get(final int y) {
+            final int index = y - minY;
+            return index < 0 || index >= sections.length ? null : sections[index];
+        }
+    }
+
     private static volatile boolean negotiated;
     private static final AtomicLong BUILT_SECTIONS = new AtomicLong();
     private static final AtomicLong EMPTY_BUILDS = new AtomicLong();
     private static final AtomicLong BUILD_NANOS = new AtomicLong();
     private static final AtomicLong RETAINED_SECTIONS = new AtomicLong();
+    private static int metricsTicks;
     private static long completedChunks;
     private static long rebuildBatches, rebuildRequests, staleOutputs;
     public static void recordRebuildBatch(final int count) { rebuildBatches++; rebuildRequests += count; }
@@ -67,34 +128,39 @@ public final class MeshyClient implements ClientModInitializer {
     private static long unloadedChunks;
     private static long assemblyNanos;
     public record SectionData(List<MeshPayload.Quad> quads, List<MeshPayload.ModelBlock> models,
-                              FluidIndex fluids, int[] biomeIds) {
+                              FluidIndex fluids, PackedBiomes biomeIds) {
         public SectionData(final List<MeshPayload.Quad> quads, final List<MeshPayload.ModelBlock> models, final int[] biomeIds) {
+            this(quads, models, biomeIds == null ? null : new PackedBiomes(biomeIds));
+        }
+        SectionData(final List<MeshPayload.Quad> quads, final List<MeshPayload.ModelBlock> models,
+                            final PackedBiomes biomeIds) {
             this(MeshyConfig.packedQuads() ? me.lilyorb.meshy.mesh.PackedQuads.pack(quads) : quads,
-                    models, FluidIndex.build(models, id -> !Block.stateById(id).getFluidState().isEmpty()), biomeIds);
+                    PackedModels.pack(models), FluidIndex.build(models, id -> !Block.stateById(id).getFluidState().isEmpty()), biomeIds);
         }
         public MeshPayload.ModelBlock fluid(final int x, final int y, final int z) {
             final int index = fluids.descriptor(SectionBiomes.index(x, y, z));
             return index < 0 ? null : models.get(index);
         }
     }
-    public static Map<ChunkPos, Map<Integer, SectionData>> meshes() { return MESH_VIEW; }
+    public static Column column(final ChunkPos pos) { return MESHES.get(pos); }
     public static boolean active() { return negotiated && !MESHES.isEmpty(); }
     public static boolean hasMeshChunk(final int x, final int z) {
         return MESHES.containsKey(new ChunkPos(x, z));
     }
     public static void onVanillaChunkForgotten(final ChunkPos pos) {
-        if (currentLevel != null && MESHES.containsKey(pos)) {
-            AUTHORITY_CHANGED.add(pos);
-            CHANGED.add(pos);
+        final Column column = MESHES.get(pos);
+        if (currentLevel != null && column != null) {
+            changing(pos, column, column);
             currentLevel.onChunkLoaded(pos);
         }
     }
     public static long revision(final int x, final int z) {
-        return REVISIONS.getOrDefault(new ChunkPos(x, z), -1L);
+        final Column column = MESHES.get(new ChunkPos(x, z));
+        return column == null ? -1 : column.revision;
     }
 
     private static MeshPayload.ModelBlock fluidAt(final int x, final int y, final int z) {
-        final Map<Integer, SectionData> sections = MESHES.get(new ChunkPos(x >> 4, z >> 4));
+        final Column sections = MESHES.get(new ChunkPos(x >> 4, z >> 4));
         final SectionData data = sections == null ? null : sections.get(y >> 4);
         return data == null ? null : data.fluid(x, y, z);
     }
@@ -109,29 +175,23 @@ public final class MeshyClient implements ClientModInitializer {
         return model == null ? -1 : model.light();
     }
 
-        public static int[] biomeIdsAt(final int sectionX, final int sectionY, final int sectionZ) {
-        final Map<Integer, SectionData> sections = MESHES.get(new ChunkPos(sectionX, sectionZ));
-        if (sections == null) return null;
-
-        final SectionData section = sections.get(sectionY);
-        return section == null || section.biomeIds() == null ? null : section.biomeIds();
+    public static PackedBiomes biomeIdsAt(final int x, final int y, final int z) {
+        final SectionData data = section(x, y, z);
+        return data == null ? null : data.biomeIds();
     }
 
     public static int biomeIdAtBlock(final int x, final int y, final int z) {
-        final Map<Integer, SectionData> sections = MESHES.get(new ChunkPos(x >> 4, z >> 4));
-        if (sections == null) return -1;
-        final SectionData section = sections.get(y >> 4);
-        if (section == null || section.biomeIds() == null) return -1;
-        return SectionBiomes.get(section.biomeIds(), x, y, z);
+        final PackedBiomes biomes = biomeIdsAt(x >> 4, y >> 4, z >> 4);
+        return biomes == null ? -1 : biomes.get(SectionBiomes.index(x, y, z));
     }
 
     public static SectionData section(final int x, final int y, final int z) {
-        return MESHES.getOrDefault(new ChunkPos(x,z), Map.of()).get(y);
+        final Column column = MESHES.get(new ChunkPos(x, z));
+        return column == null ? null : column.get(y);
     }
-    
+
     private static Assembly pending;
     private static final BuildReceipts RECEIPTS = new BuildReceipts();
-    private static final Map<ChunkPos, Long> REVISIONS = new HashMap<>();
     private static ClientLevel currentLevel;
 
     @Override
@@ -154,19 +214,22 @@ public final class MeshyClient implements ClientModInitializer {
                 clear();
                 currentLevel = client.level;
             }
+            RECEIPTS.tick();
+            flushReadyAcks();
             MeshParityAudit.tick();
-            if (negotiated && client.level != null && client.level.getGameTime() % 1200 == 0
-                    && (completedChunks > 0 || BUILT_SECTIONS.get() > 0)) {
+            if (negotiated && client.level != null && ++metricsTicks >= 1200) {
+                metricsTicks = 0;
                 final long builds = BUILT_SECTIONS.getAndSet(0);
                 final long nanos = BUILD_NANOS.getAndSet(0);
                 LoggerFactory.getLogger("Meshy metrics").info(
                         "60s client: {} mesh chunks assembled (avg {} ms from manifest), "
                                 + "{} Sodium sections built (avg {} ms elapsed), {} unload controls, "
-                                + "{} retained sections, {} live meshes, {} rebuild batches, {} unique batch requests, {} stale outputs, {} empty builds",
+                                + "{} retained sections, {} live meshes, {} pending handoffs, {} queued changes, {} rebuild batches, {} unique batch requests, {} stale outputs, {} empty builds",
                         completedChunks,
                         String.format("%.2f", completedChunks == 0 ? 0 : assemblyNanos / 1_000_000.0 / completedChunks),
                         builds, String.format("%.2f", builds == 0 ? 0 : nanos / 1_000_000.0 / builds),
-                        unloadedChunks, RETAINED_SECTIONS.getAndSet(0), MESHES.size(), rebuildBatches, rebuildRequests, staleOutputs, EMPTY_BUILDS.getAndSet(0));
+                        unloadedChunks, RETAINED_SECTIONS.getAndSet(0), MESHES.size(), RECEIPTS.size(), changes.size(),
+                        rebuildBatches, rebuildRequests, staleOutputs, EMPTY_BUILDS.getAndSet(0));
                 rebuildBatches = rebuildRequests = staleOutputs = 0;
                 completedChunks = 0;
                 assemblyNanos = 0;
@@ -197,6 +260,11 @@ public final class MeshyClient implements ClientModInitializer {
 
     public static void recordRetainedSection() { RETAINED_SECTIONS.incrementAndGet(); }
 
+    public static void scheduled(final ChunkPos pos) {
+        final Column column = MESHES.get(pos);
+        if (column != null) RECEIPTS.scheduled(pos, column.revision);
+    }
+
     public static void markBuilt(final int x, final int y, final int z, final long revision) {
         RECEIPTS.built(new ChunkPos(x, z), y, revision);
     }
@@ -208,12 +276,11 @@ public final class MeshyClient implements ClientModInitializer {
 
     private static void clear() {
         MeshParityAudit.clear();
+        metricsTicks = 0;
         pending = null;
         RECEIPTS.clear();
-        REVISIONS.clear();
         MESHES.clear();
-        CHANGED.clear();
-        AUTHORITY_CHANGED.clear();
+        changes = new HashMap<>();
         rebuildBatches = rebuildRequests = staleOutputs = 0;
         completedChunks = 0;
         unloadedChunks = 0;
@@ -228,15 +295,8 @@ public final class MeshyClient implements ClientModInitializer {
         if (!negotiated) return;
         if (currentLevel != Minecraft.getInstance().level) { clear(); currentLevel = Minecraft.getInstance().level; }
         final ChunkPos pos = new ChunkPos(payload.chunkX(), payload.chunkZ());
-        final long current = REVISIONS.getOrDefault(pos, -1L);
         if (payload.unload()) {
-            if (payload.revision() < current) return;
-            unloadedChunks++;
-            pending = null;
-            RECEIPTS.remove(pos);
-            MESHES.remove(pos);
-            CHANGED.add(pos);
-            REVISIONS.remove(pos);
+            if (!unload(pos, payload.revision())) return;
             if (currentLevel != null && currentLevel.getChunkSource().getChunk(
                     pos.x(), pos.z(), ChunkStatus.FULL, false) == null) {
                 currentLevel.getEntityStorage().stopTicking(pos);
@@ -246,13 +306,23 @@ public final class MeshyClient implements ClientModInitializer {
         throw new IllegalArgumentException("Unexpected legacy mesh manifest");
     }
 
+    static boolean unload(final ChunkPos pos, final long revision) {
+        final Column current = MESHES.get(pos);
+        if (current == null || revision < current.revision) return false;
+        unloadedChunks++;
+        RECEIPTS.remove(pos);
+        changing(pos, current, null);
+        MESHES.remove(pos);
+        return true;
+    }
+
     private static void receive(final MeshBatchPayload batch) {
         if (!negotiated) return;
         if (currentLevel != Minecraft.getInstance().level) { clear(); currentLevel = Minecraft.getInstance().level; }
         if (currentLevel == null) return;
         final MeshPayload head = batch.pieces().getFirst();
         final ChunkPos pos = new ChunkPos(head.chunkX(), head.chunkZ());
-        final long installed = REVISIONS.getOrDefault(pos, -1L);
+        final long installed = revision(pos.x(), pos.z());
         if (head.revision() < installed) return;
         final Assembly completed = pending;
         pending = null;
@@ -266,19 +336,28 @@ public final class MeshyClient implements ClientModInitializer {
             pending = transaction;
             return;
         }
-        final Map<Integer, SectionData> next = batch.base() == -1
-                ? HashMap.newHashMap(batch.sections()) : new HashMap<>(MESHES.get(pos));
-        for (final var s : transaction.finish())
-            next.put(s.y(), new SectionData(s.quads(), s.models(), s.biomes()));
-        final var published = Map.copyOf(next);
-        MESHES.put(pos, published);
-        CHANGED.add(pos);
-        REVISIONS.put(pos, transaction.revision());
+        publish(pos, transaction, batch, currentLevel.getMinSectionY());
+        if (batch.base() == -1) currentLevel.onChunkLoaded(pos);
+    }
+
+    static void publish(final ChunkPos pos, final Assembly transaction, final MeshBatchPayload batch, final int minY) {
+        final SectionData[] next = batch.base() == -1
+                ? new SectionData[batch.sections()] : MESHES.get(pos).sections.clone();
+        PackedBiomes previous = null;
+        for (final var part : transaction.finish()) {
+            final int index = part.y() - minY;
+            if (next[index] != null && part.field().equals(next[index].biomeIds()))
+                previous = next[index].biomeIds();
+            else if (!part.field().equals(previous)) previous = part.field();
+            next[index] = new SectionData(part.quads(), part.models(), previous);
+        }
+        final Column column = new Column(transaction.revision(), minY, next);
+        final Column before = MESHES.put(pos, column);
+        changing(pos, before, column);
         if (batch.needsAck()) RECEIPTS.begin(pos, transaction.revision(), batch.ticket(),
-                currentLevel.getMinSectionY(), batch.sections());
+                minY, batch.sections());
         else RECEIPTS.remove(pos);
         completedChunks++;
         assemblyNanos += System.nanoTime() - transaction.started();
-        if (batch.base() == -1) currentLevel.onChunkLoaded(pos);
     }
 }

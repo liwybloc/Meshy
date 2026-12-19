@@ -1,6 +1,9 @@
 package me.lilyorb.meshy.server;
 
 import me.lilyorb.meshy.mesh.SectionBiomes;
+import me.lilyorb.meshy.mesh.PackedQuads;
+import me.lilyorb.meshy.mesh.PackedModels;
+import me.lilyorb.meshy.mesh.PackedBiomes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -75,12 +78,15 @@ public final class MeshGeneration {
                 }
             }
 
+            if (sectionIndex > 0 && Arrays.equals(snapshots[sectionIndex - 1].biomeIds(), biomeIds))
+                biomeIds = snapshots[sectionIndex - 1].biomeIds();
             if (section.hasOnlyAir()) {
                 snapshots[sectionIndex] = SectionSnapshot.air(biomeIds);
                 continue;
             }
             int[] halo = null;
-            int[] faceProperties = null;
+            boolean exposed = false;
+            byte[] fallback = null;
             final List<MeshPayload.ModelBlock> models = new ArrayList<>();
             {
                 for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
@@ -121,7 +127,6 @@ public final class MeshGeneration {
                 for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
                     if (halo[GreedyMesher.index(x, y, z)] == 0) continue;
                     final int cell = y << 8 | z << 4 | x;
-                    int biomeProperty = -1;
                     for (int direction = 0; direction < 6; direction++) {
                         final Direction side = DIRECTIONS[direction];
                         if (halo[GreedyMesher.index(x + side.getStepX(), y + side.getStepY(),
@@ -132,17 +137,17 @@ public final class MeshGeneration {
                                 x, y, z, direction);
                         final int outsideLight = lightHalo[GreedyMesher.index(
                                 x + side.getStepX(), y + side.getStepY(), z + side.getStepZ())];
-                        if (biomeProperty == -1) biomeProperty = SectionBiomes.get(biomeIds, x, y, z) << 8;
-                        if (faceProperties == null) faceProperties = new int[6 * 4096];
-                        faceProperties[direction * 4096 + cell] = biomeProperty
-                                | (outsideLight >= 0 ? outsideLight : light(level, lightPosition.set(pos.x() * 16 + x,
-                                        (minSectionY + sectionIndex) * 16 + y + 1, pos.z() * 16 + z)));
+                        exposed = true;
+                        if (outsideLight >= 0) continue;
+                        if (fallback == null) fallback = new byte[4096];
+                        fallback[cell] = (byte) light(level, lightPosition.set(pos.x() * 16 + x,
+                                (minSectionY + sectionIndex) * 16 + y + 1, pos.z() * 16 + z));
                     }
                 }
             }
-            snapshots[sectionIndex] = faceProperties == null
+            snapshots[sectionIndex] = !exposed
                     ? SectionSnapshot.noFaces(biomeIds, models)
-                    : new SectionSnapshot(halo, faceProperties, lightHalo, SectionBiomes.compact(biomeIds), List.copyOf(models));
+                    : SectionSnapshot.captured(halo, lightHalo, biomeIds, models, fallback);
         }
         return snapshots;
     }
@@ -290,7 +295,7 @@ public final class MeshGeneration {
             final List<MeshPayload.Quad> quads = new ArrayList<>();
             if (snapshot.halo().length != 0) {
                 GreedyMesher.emit(snapshot.halo(),
-                        (direction, x, y, z) -> snapshot.faceProperties()[direction * 4096 + (y << 8 | z << 4 | x)],
+                        snapshot::property,
                         quad -> appendLitQuads(snapshot, quad, quads, scratch));
             }
             if (quads.size() <= MeshPayload.MAX_QUADS && models.size() <= MeshPayload.MAX_QUADS) {
@@ -461,7 +466,11 @@ public final class MeshGeneration {
                 hash(digest, snapshot.biomeIds().length);
                 for (final int biomeId : snapshot.biomeIds()) hash(digest, biomeId);
                 for (final int value : snapshot.halo()) hash(digest, value);
-                for (final int value : snapshot.faceProperties()) hash(digest, value);
+                if (snapshot.faceProperties() == null) {
+                    final byte[] fallback = snapshot.fallback();
+                    hash(digest, fallback == null ? -1 : -2);
+                    if (fallback != null) for (final byte value : fallback) hash(digest, value & 255);
+                } else for (final int value : snapshot.faceProperties()) hash(digest, value);
                 for (final short value : snapshot.lightHalo()) hash(digest, value);
                 hash(digest, snapshot.models().size());
                 for (final MeshPayload.ModelBlock model : snapshot.models()) {
@@ -502,7 +511,28 @@ public final class MeshGeneration {
         }
     }
 
-    public record SectionSnapshot(int[] halo, int[] faceProperties, short[] lightHalo, int[] biomeIds, List<MeshPayload.ModelBlock> models) {
+    public record SectionSnapshot(int[] halo, int[] faceProperties, short[] lightHalo, int[] biomeIds,
+                                  List<MeshPayload.ModelBlock> models, byte[] fallback) {
+        public SectionSnapshot(final int[] halo, final int[] faceProperties, final short[] lightHalo,
+                               final int[] biomeIds, final List<MeshPayload.ModelBlock> models) {
+            this(halo, faceProperties, lightHalo, biomeIds, models, null);
+        }
+
+        public static SectionSnapshot captured(final int[] halo, final short[] lightHalo, final int[] biomeIds,
+                                               final List<MeshPayload.ModelBlock> models, final byte[] fallback) {
+            return new SectionSnapshot(halo, null, lightHalo, SectionBiomes.compact(biomeIds), List.copyOf(models), fallback);
+        }
+
+        private int property(final int direction, final int x, final int y, final int z) {
+            final int cell = SectionBiomes.index(x, y, z);
+            if (faceProperties != null) return faceProperties[direction * 4096 + cell];
+            final int stride = STRIDE[direction >> 1];
+            final int outside = GreedyMesher.index(x, y, z) + ((direction & 1) == 0 ? -stride : stride);
+            final int light = lightHalo[outside];
+            return SectionBiomes.get(biomeIds, x, y, z) << 8 | (light >= 0 ? light : fallback[cell] & 255);
+        }
+
+
         private static final int[] NONE = new int[0];
         private static final short[] NO_LIGHT = new short[0];
         public static SectionSnapshot air(final int[] biomes) {
@@ -513,6 +543,22 @@ public final class MeshGeneration {
         }
     }
     public record PreparedChunk(long revision, int sectionCount, List<MeshPayload> payloads, long contentHash) {
+        public PreparedChunk compact() {
+            final List<MeshPayload> packed = new ArrayList<>(payloads.size());
+            MeshPayload previous = null;
+            PackedBiomes field = null;
+            for (final MeshPayload p : payloads) {
+                if (p.part() == 0) {
+                    if (previous == null || !previous.sameBiomes(p))
+                        field = p.field();
+                    previous = p;
+                }
+                packed.add(new MeshPayload(p.chunkX(), p.chunkZ(), p.sectionY(), revision, p.part(), p.last(),
+                        null, PackedQuads.forTransport(p.quads()), PackedModels.forTransport(p.models()), p.part() == 0 ? field : null));
+            }
+            return new PreparedChunk(revision, sectionCount, List.copyOf(packed), contentHash);
+        }
+
         public PreparedChunk(final long revision, final int sectionCount, final List<MeshPayload> payloads) {
             this(revision, sectionCount, payloads, MeshDigest.contentHash(sectionCount, payloads));
         }
