@@ -14,7 +14,7 @@ public record MeshAuditResultPayload(long nonce, int checkedChunks, int checkedS
         if (nonce < 0 || checkedChunks != 1 || checkedSections < 0 || checkedSections > MeshPayload.MAX_SECTIONS
                 || missingChunks < 0 || missingChunks > 1 || staleChunks < 0 || staleChunks > 1
                 || digestMismatches < 0 || digestMismatches > 1 || missingSections < 0
-                || missingSections > MeshPayload.MAX_SECTIONS || gpuMismatches < 0
+                || missingSections > MeshPayload.MAX_SECTIONS - checkedSections || gpuMismatches < 0
                 || gpuMismatches > checkedSections || unreadyChunks < 0 || unreadyChunks > 1
                 || firstMismatch.length() > 256)
             throw new IllegalArgumentException("Invalid audit result");
@@ -39,4 +39,10 @@ public record MeshAuditResultPayload(long nonce, int checkedChunks, int checkedS
                     buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(), buffer.readUtf(256)));
 
     @Override public @NonNull Type<MeshAuditResultPayload> type() { return TYPE; }
+
+    public String status() {
+        if (missingChunks != 0 || staleChunks != 0 || digestMismatches != 0 || missingSections != 0
+                || unreadyChunks != 0 || checkedSections == 0) return "INCOMPLETE";
+        return gpuMismatches > 0 ? "FAIL" : "MATCH";
+    }
 }

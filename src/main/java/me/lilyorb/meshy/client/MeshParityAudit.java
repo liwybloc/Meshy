@@ -19,7 +19,7 @@ import org.slf4j.LoggerFactory;
 
 public final class MeshParityAudit {
     private static final Logger LOGGER = LoggerFactory.getLogger("Meshy parity");
-    private static Session active;
+    private static volatile Session active;
     private MeshParityAudit() {}
 
     public static void clear() { active = null; }
@@ -46,7 +46,7 @@ public final class MeshParityAudit {
             } catch (final RuntimeException ex) { s.fail("Scene check or build submission failed", ex); }
             s.ready = null;
         }
-        if (!s.done() && System.nanoTime() < s.deadline) return;
+        if (!s.done() && System.nanoTime() - s.deadline < 0) return;
         if (s.failure.isEmpty()) try { s.checkScene(); }
         catch (final RuntimeException ex) { s.fail("Scene changed during the audit", ex); }
         active = null;
@@ -61,6 +61,7 @@ public final class MeshParityAudit {
 
     private static final class Session {
         final MeshAuditRequestPayload request;
+        final SodiumMeshAudit.CaptureBudget budget = new SodiumMeshAudit.CaptureBudget(64L << 20);
         final ClientLevel level;
         final long deadline = System.nanoTime() + 30_000_000_000L;
         final List<MeshPayload> pieces = new ArrayList<>();
@@ -72,9 +73,22 @@ public final class MeshParityAudit {
         int delay;
         boolean ambientOcclusion;
         int blendRadius;
+        RenderSectionManager capturedManager;
+        final Map<Integer, net.caffeinemc.mods.sodium.client.render.chunk.RenderSection> sources = new HashMap<>();
         List<Assembly.Section> ready;
 
         void checkScene() {
+            if (submitted) {
+                final var renderer = SodiumWorldRenderer.instanceNullable();
+                if (renderer == null || ((SodiumRendererAccess)renderer).meshy$getSectionManager() != capturedManager)
+                    throw new IllegalStateException("Renderer changed during capture");
+                final var sections = ((RenderSectionManagerAccessor)capturedManager).meshy$getRenderSections();
+                for (final var entry : sources.entrySet()) {
+                    final long key = SectionPos.asLong(request.chunkX(), entry.getKey(), request.chunkZ());
+                    if (entry.getValue().isDisposed() || sections.getConsistent(key) != entry.getValue())
+                        throw new IllegalStateException("Replaced section " + entry.getKey());
+                }
+            }
             final var options = Minecraft.getInstance().options;
             final boolean ao = options.ambientOcclusion().get();
             final int radius = options.biomeBlendRadius().get();
@@ -129,6 +143,7 @@ public final class MeshParityAudit {
             if (renderer == null || chunk == null) { failure = "Missing client renderer or chunk"; return; }
             final var manager = ((SodiumRendererAccess)renderer).meshy$getSectionManager();
             if (manager == null) { failure = "Missing section manager"; return; }
+            capturedManager = manager;
             final var registry = level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.BIOME);
             for (final var data : sections) {
                 final var nativeSection = chunk.getSection(level.getSectionIndexFromSectionY(data.y()));
@@ -152,6 +167,7 @@ public final class MeshParityAudit {
                 final var section = ((RenderSectionManagerAccessor)manager).meshy$getRenderSections()
                         .getConsistent(SectionPos.asLong(x,y,z));
                 if (section == null || section.isDisposed()) { failure = "Missing live render section " + y; return; }
+                sources.put(y, section);
                 final var reference = NativeAuditScope.create(() -> manager.createRebuildTask(section,0,false,0));
                 if (reference == null || reference instanceof RemoteMeshTask) {
                     failure = "Native reference unavailable at section " + y;
@@ -160,21 +176,25 @@ public final class MeshParityAudit {
                 final var model = new MeshyClient.SectionData(data.quads(),data.models(),data.biomes());
                 final var production = ((RemoteTaskFactory)manager).meshy$createRemote(section,0,false,0,
                         request.revision(),model);
-                schedule(manager,reference,y,false);
-                schedule(manager,production,y,true);
+                schedule(manager,reference,y,false,section);
+                schedule(manager,production,y,true,section);
             }
             if (required.isEmpty()) failure = "No non-air production outputs to compare";
         }
 
-        void schedule(final RenderSectionManager manager, final ChunkBuilderMeshingTask task, final int y, final boolean remote) {
+        void schedule(final RenderSectionManager manager, final ChunkBuilderMeshingTask task, final int y, final boolean remote,
+                      final net.caffeinemc.mods.sodium.client.render.chunk.RenderSection source) {
             manager.getBuilder().scheduleTask(task,false,result -> {
                 try {
                     final ChunkBuildOutput output = result.unwrap();
-                    NativeSectionDump dump;
+                    if (output == null) throw new IllegalStateException("Cancelled audit task");
+                    final NativeSectionDump dump;
                     try {
+                        if (active != this) return;
+                        if (output.section != source) throw new IllegalStateException("Unexpected section identity");
                         if ((output instanceof RemoteMeshTask.RemoteBuildOutput) != remote)
                             throw new IllegalStateException("Unexpected renderer output type");
-                        dump = SodiumMeshAudit.captureNative(output);
+                        dump = SodiumMeshAudit.captureNative(output, budget);
                     } finally { output.destroy(); }
                     Minecraft.getInstance().execute(() -> {
                         if (active != this) return;
@@ -227,11 +247,11 @@ public final class MeshParityAudit {
                 }
             }
             final boolean incomplete = !failure.isEmpty() || missing > 0 || checked == 0;
-            details.append("Production vertex comparison ")
-                    .append(incomplete ? "INCOMPLETE" : mismatches > 0 ? "FAIL" : "MATCH")
-                    .append("\nCompact build buffers only. No GPU readback, sprite names or draw-order proof.\n");
-            return new MeshAuditResultPayload(request.nonce(),1,checked,level==null?1:0,0,
+            final var result = new MeshAuditResultPayload(request.nonce(),1,checked,level==null?1:0,0,
                     digestMismatch?1:0,missing,mismatches,incomplete?1:0,first.substring(0,Math.min(256,first.length())));
+            details.append("Production vertex comparison ").append(result.status())
+                    .append("\nCompact build buffers only. No GPU readback, sprite names or draw-order proof.\n");
+            return result;
         }
     }
 }

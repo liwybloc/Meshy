@@ -13,7 +13,25 @@ import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.impl.Compact
 public final class SodiumMeshAudit {
     private SodiumMeshAudit() { }
 
-    public static NativeSectionDump captureNative(final ChunkBuildOutput output) {
+    public static final class CaptureBudget {
+        private final java.util.concurrent.atomic.AtomicLong remaining;
+
+        public CaptureBudget(final long bytes) {
+            if (bytes < 0) throw new IllegalArgumentException("Negative capture budget");
+            remaining = new java.util.concurrent.atomic.AtomicLong(bytes);
+        }
+
+        public void reserve(final int bytes) {
+            if (bytes < 0 || bytes % 80 != 0) throw new IllegalArgumentException("Invalid quad bytes");
+            long available;
+            do {
+                available = remaining.get();
+                if (bytes > available) throw new IllegalStateException("Parity vertex capture budget exceeded");
+            } while (!remaining.compareAndSet(available, available - bytes));
+        }
+    }
+
+    public static NativeSectionDump captureNative(final ChunkBuildOutput output, final CaptureBudget budget) {
         if (net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.ChunkMeshFormats.getCurrent()
                 != net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.ChunkMeshFormats.COMPACT
                 || CompactChunkVertex.STRIDE != 20)
@@ -25,6 +43,7 @@ public final class SodiumMeshAudit {
             final ByteBuffer source = mesh.getVertexData().getDirectBuffer().duplicate();
             source.clear();
             source.limit(mesh.getVertexData().getLength());
+            budget.reserve(source.remaining());
             final byte[] vertices = new byte[source.remaining()];
             source.get(vertices);
             passes.add(new NativePassDump(DefaultTerrainRenderPasses.getPassIndex(pass),

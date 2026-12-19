@@ -40,8 +40,10 @@ public record MeshBatchPayload(long base, int sections, int offset, int total, l
                 || offset < 0 || offset > total - count) throw new IllegalArgumentException("Invalid mesh batch");
     }
 
-    
+
     private static int bound(final MeshPayload p) {
+        if (p.quads().size() > MeshPayload.MAX_QUADS || p.models().size() > 4096)
+            throw new IllegalArgumentException("Oversize part");
         final int biomes = p.biomeIds() != null && p.biomeIds().length > 1 ? 18432 : 0;
         return 64 + biomes + 20 * p.quads().size() + 25 * p.models().size();
     }
@@ -50,11 +52,16 @@ public record MeshBatchPayload(long base, int sections, int offset, int total, l
         return split(base, sections, ack ? 1L : 0L, parts);
     }
     public static List<MeshBatchPayload> split(final long base, final int sections, final long ticket, final List<MeshPayload> parts) {
+        check(base, sections, 0, parts.size(), parts.size());
+        final MeshPayload first = parts.getFirst();
         final List<MeshBatchPayload> result = new ArrayList<>();
         for (int start = 0; start < parts.size();) {
             int end = start, size = 32;
             while (end < parts.size() && (size += bound(parts.get(end))) <= LIMIT) end++;
             if (end == start) throw new IllegalArgumentException("Part exceeds packet budget");
+            final MeshPayload head = parts.get(start);
+            if (head.chunkX() != first.chunkX() || head.chunkZ() != first.chunkZ() || head.revision() != first.revision())
+                throw new IllegalArgumentException("Mixed mesh transaction");
             result.add(new MeshBatchPayload(base, sections, start, parts.size(), ticket, parts.subList(start, end)));
             start = end;
         }

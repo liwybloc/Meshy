@@ -66,6 +66,9 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
         final int sharedBiome = count == 0 ? -1 : readSharedBiome(buffer);
         final int start = buffer.readerIndex();
         buffer.skipBytes(count * 5);
+        final int bits = stateBits(paletteSize);
+        final int faceBits = count >= MAX_QUADS / 2 ? bits : 0;
+        final int quadStart = skipPacked(buffer, count, faceBits);
         final Quad[] quads = count == 0 ? null : new Quad[count];
         int area = 0;
         int previousUV = 0;
@@ -78,7 +81,8 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
             final int axis = direction / 2, size = buffer.getUnsignedByte(start + 2 * count + i);
             final int light = buffer.getUnsignedByte(start + 3 * count + i);
             final int ao = buffer.getUnsignedByte(start + 4 * count + i);
-            int state = paletteSize == 1 ? 0 : buffer.readVarInt();
+            int state = paletteSize == 1 ? 0 : faceBits == 0 ? buffer.readVarInt()
+                    : readPacked(buffer, quadStart, faceBits, i);
             if (state < 0 || state >= paletteSize) throw new IllegalArgumentException("Invalid mesh state");
             if (paletteSize > 128) {
                 state += previousState;
@@ -98,17 +102,18 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
         if (modelCount < 0 || modelCount > 4096 || modelCount > 0 && paletteSize == 0) {
             throw new IllegalArgumentException("Invalid model descriptor count");
         }
-        final List<ModelBlock> models = modelCount == 0 ? List.of() : new ArrayList<>(modelCount);
         final int modelBiome = modelCount == 0 ? -1 : readSharedBiome(buffer);
         final int base = buffer.readerIndex();
         int previousXZ = 0;
         buffer.skipBytes(modelCount * 4);
+        final int modelStart = skipPacked(buffer, modelCount, bits);
+        final List<ModelBlock> models = modelCount == 0 ? List.of() : new ArrayList<>(modelCount);
         for (int i = 0; i < modelCount; i++) {
             previousXZ = (previousXZ + buffer.getUnsignedByte(base + i)) & 255;
             final int position = previousXZ | buffer.getUnsignedByte(base + modelCount + i) << 8;
             final int light = buffer.getUnsignedByte(base + modelCount * 2 + i);
             final int flags = buffer.getUnsignedByte(base + modelCount * 3 + i);
-            final int state = paletteSize == 1 ? 0 : buffer.readVarInt();
+            final int state = paletteSize == 1 ? 0 : bits == 0 ? buffer.readVarInt() : readPacked(buffer, modelStart, bits, i);
             if (state < 0 || state >= paletteSize || (flags & 128) != 0)
                 throw new IllegalArgumentException("Invalid model descriptor");
             final int biome = modelBiome < 0 ? buffer.readVarInt() : modelBiome;
@@ -152,20 +157,37 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
             if (part == 0 && !inherit) writeBiomes(buffer, biomeIds);
             return;
         }
-        final Map<Integer, Integer> palette = new HashMap<>();
-        for (final Quad quad : this.quads) {
-            palette.computeIfAbsent(quad.stateId(), ignored -> palette.size());
+        final Int2IntOpenHashMap palette = writePalette(buffer);
+        final int stateCount = palette == null ? 1 : palette.size();
+        writeDescriptors(buffer, palette, stateCount);
+        if (part == 0 && !inherit) writeBiomes(buffer, biomeIds);
+    }
+
+    private Int2IntOpenHashMap writePalette(final RegistryFriendlyByteBuf buffer) {
+        final int first = quads.isEmpty() ? models.getFirst().stateId() : quads.getFirst().stateId();
+        if (uniformState(first)) {
+            buffer.writeVarInt(1);
+            buffer.writeVarInt(first);
+            return null;
         }
-        for (final ModelBlock model : this.models) {
-            palette.computeIfAbsent(model.stateId(), ignored -> palette.size());
-        }
-        if (palette.size() > 4096) throw new IllegalArgumentException("Invalid palette size");
-        buffer.writeVarInt(palette.size());
-        final int[] states = new int[palette.size()];
-        palette.forEach((state, index) -> states[index] = state);
-        for (final int state : states) {
-            buffer.writeVarInt(state);
-        }
+        final Int2IntOpenHashMap palette = new Int2IntOpenHashMap();
+        final IntArrayList states = new IntArrayList();
+        for (final Quad quad : quads) register(palette, states, quad.stateId());
+        for (final ModelBlock model : models) register(palette, states, model.stateId());
+        buffer.writeVarInt(states.size());
+        for (int i = 0; i < states.size(); i++) buffer.writeVarInt(states.getInt(i));
+        return palette;
+    }
+
+    private boolean uniformState(final int first) {
+        for (final Quad q : quads) if (q.stateId() != first) return false;
+        for (final ModelBlock m : models) if (m.stateId() != first) return false;
+        return true;
+    }
+
+    private void writeDescriptors(final RegistryFriendlyByteBuf buffer, final Int2IntOpenHashMap palette,
+                                  final int stateCount) {
+        final int bits = stateBits(stateCount);
         buffer.writeVarInt(this.quads.size());
         int sharedBiome = quads.isEmpty() ? -1 : quads.getFirst().biomeId();
         for (final Quad q : quads) if (q.biomeId() != sharedBiome) { sharedBiome = -1; break; }
@@ -187,13 +209,15 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
         for (final Quad q : quads) buffer.writeByte(q.width() - 1 | (q.height() - 1) << 4);
         for (final Quad q : quads) buffer.writeByte(q.light());
         for (final Quad q : quads) buffer.writeByte(q.ambientOcclusion());
+        final boolean packFaces = bits != 0 && quads.size() >= MAX_QUADS / 2;
+        if (packFaces) writePacked(buffer, quads, palette, bits, Quad::stateId);
         for (final Quad q : quads) {
-            if (palette.size() > 128) {
+            if (stateCount > 128) {
                 final int state = palette.get(q.stateId());
                 final int delta = state - previousState;
-                buffer.writeVarInt(delta < 0 ? delta + palette.size() : delta);
+                buffer.writeVarInt(delta < 0 ? delta + stateCount : delta);
                 previousState = state;
-            } else if (palette.size() != 1) buffer.writeVarInt(palette.get(q.stateId()));
+            } else if (!packFaces && stateCount != 1) buffer.writeVarInt(palette.get(q.stateId()));
             if (sharedBiome < 0) buffer.writeVarInt(q.biomeId());
             if (q.cornerLights() != q.light() * 0x01010101) buffer.writeInt(q.cornerLights());
         }
@@ -210,8 +234,9 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
         for (final ModelBlock m : models) buffer.writeByte(m.position() >>> 8);
         for (final ModelBlock m : models) buffer.writeByte(m.light());
         for (final ModelBlock m : models) buffer.writeByte(m.fluidFaces() | (m.faceAo() == 0 ? 0 : 64));
+        if (bits != 0) writePacked(buffer, models, palette, bits, ModelBlock::stateId);
         for (final ModelBlock m : models) {
-            if (palette.size() != 1) buffer.writeVarInt(palette.get(m.stateId()));
+            if (bits == 0 && stateCount != 1) buffer.writeVarInt(palette.get(m.stateId()));
             if (modelBiome < 0) buffer.writeVarInt(m.biomeId());
             if (m.fluidFaces() != 0) buffer.writeInt(m.fluidHeights());
             if (m.faceAo() != 0) {
@@ -219,9 +244,6 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
                 buffer.writeInt((int) m.faceAo());
             }
             if (m.fluidFaces() != 0) buffer.writeByte(m.fluidLight());
-        }
-        if (this.part == 0 && !inherit) {
-            writeBiomes(buffer, this.biomeIds);
         }
     }
 
@@ -412,5 +434,60 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
         int sum = 0;
         for (final Quad q : quads) sum += q.width() * q.height();
         return sum;
+    }
+
+    private static void register(final Int2IntOpenHashMap palette, final IntArrayList states, final int state) {
+        if (palette.containsKey(state)) return;
+        if (states.size() == 4096) throw new IllegalArgumentException("Invalid palette size");
+        palette.put(state, states.size());
+        states.add(state);
+    }
+
+    private static int stateBits(final int size) {
+        if (size < 2 || size > 16) return 0;
+        return size == 2 ? 1 : size <= 4 ? 2 : 4;
+    }
+
+    private static int readPacked(final RegistryFriendlyByteBuf buffer, final int start, final int bits, final int i) {
+        final int offset = bits * i;
+        return buffer.getUnsignedByte(start + (offset >>> 3)) >>> (offset & 7) & ((1 << bits) - 1);
+    }
+
+    private static <T> void writePacked(final RegistryFriendlyByteBuf buffer, final List<T> entries,
+                                        final Int2IntOpenHashMap palette, final int bits,
+                                        final java.util.function.ToIntFunction<T> state) {
+        int packed = 0, used = 0;
+        for (final T item : entries) {
+            packed |= palette.get(state.applyAsInt(item)) << used;
+            used += bits;
+            if (used != 8) continue;
+            buffer.writeByte(packed);
+            packed = used = 0;
+        }
+        if (used != 0) buffer.writeByte(packed);
+    }
+
+    private static int skipPacked(final RegistryFriendlyByteBuf buffer, final int count, final int bits) {
+        final int start = buffer.readerIndex();
+        if (bits == 0) return start;
+        final int length = count * bits;
+        final int bytes = (length + 7) >>> 3;
+        if (bytes > buffer.readableBytes()) throw new IllegalArgumentException("Truncated state indices");
+        buffer.skipBytes(bytes);
+        if ((length & 7) != 0 && buffer.getUnsignedByte(start + bytes - 1) >>> (length & 7) != 0)
+            throw new IllegalArgumentException("Nonzero state padding");
+        return start;
+    }
+
+    public int copyFaces(final Quad[] target, final int offset) {
+        final int length = quads.size();
+        Objects.checkFromIndexSize(offset, length, target.length);
+        if (quads instanceof DecodedFaces decoded) {
+            System.arraycopy(decoded.faces, 0, target, offset, length);
+        } else {
+            int cursor = offset;
+            for (final Quad q : quads) target[cursor++] = q;
+        }
+        return offset + length;
     }
 }

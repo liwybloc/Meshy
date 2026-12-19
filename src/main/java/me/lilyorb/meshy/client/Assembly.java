@@ -83,7 +83,27 @@ public final class Assembly {
     public record Section(int y, int[] biomes, List<MeshPayload.Quad> quads, List<MeshPayload.ModelBlock> models) {}
 
     public static List<Section> merge(final List<MeshPayload> ordered) {
-        final List<Section> result = new ArrayList<>(Math.min(ordered.size(), MeshPayload.MAX_SECTIONS));
+        if (ordered.isEmpty()) return List.of();
+        final MeshPayload origin = ordered.getFirst();
+        long next = Integer.MIN_VALUE;
+        int heads = 0;
+        int area = 0, models = 0;
+        for (final MeshPayload piece : ordered) {
+            if (piece.part() == 0) area = models = 0;
+            if (piece.quads().size() > MeshPayload.MAX_QUADS || piece.models().size() > 4096
+                    || (area += piece.faceArea()) > 3 * 17 * 256 || (models += piece.models().size()) > 4096)
+                throw new IllegalArgumentException("Oversize section");
+            if (piece.part() != 0) continue;
+            if (piece.chunkX() != origin.chunkX() || piece.chunkZ() != origin.chunkZ()
+                    || piece.revision() != origin.revision() || piece.sectionY() < next
+                    || ++heads > MeshPayload.MAX_SECTIONS) throw new IllegalArgumentException("Mixed section heads");
+            next = (long) piece.sectionY() + 1;
+        }
+        return mergeValidated(ordered, heads);
+    }
+
+    private static List<Section> mergeValidated(final List<MeshPayload> ordered, final int heads) {
+        final List<Section> result = new ArrayList<>(heads);
         for (int i = 0; i < ordered.size();) {
             final MeshPayload first = ordered.get(i++);
             if (first.part() != 0 || first.biomeIds() == null) throw new IllegalArgumentException("Missing section head");
@@ -105,23 +125,25 @@ public final class Assembly {
                 blocks += p.models().size();
                 last = p;
             }
-            final var quads = new ArrayList<MeshPayload.Quad>(faces);
-            final var models = new ArrayList<MeshPayload.ModelBlock>(blocks);
+            final MeshPayload.Quad[] quads = new MeshPayload.Quad[faces];
+            int offset = 0;
+            final List<MeshPayload.ModelBlock> models = blocks == 0 ? List.of() : new ArrayList<>(blocks);
             for (int j = start; j < i; j++) {
                 final MeshPayload piece = ordered.get(j);
-                final var source = piece.quads();
-                for (int k = 0; k < source.size(); k++) quads.add(source.get(k));
-                for (final var model : piece.models()) models.add(model);
+                offset = piece.copyFaces(quads, offset);
+                if (!piece.models().isEmpty()) {
+                    for (final var model : piece.models()) models.add(model);
+                }
             }
             result.add(new Section(first.sectionY(), first.biomeIds(),
-                    Collections.unmodifiableList(quads), Collections.unmodifiableList(models)));
+                    Collections.unmodifiableList(Arrays.asList(quads)), blocks == 0 ? models : Collections.unmodifiableList(models)));
         }
         return result;
     }
 
     public List<Section> finish() {
         if (complete != count || parts.size() != total) throw new IllegalStateException("Incomplete mesh");
-        return merge(parts);
+        return mergeValidated(parts, count);
     }
 
     public long revision() { return revision; }

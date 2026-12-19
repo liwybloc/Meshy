@@ -131,7 +131,7 @@ public abstract class NativeSectionManagerMixin implements me.lilyorb.meshy.clie
                                              final CallbackInfoReturnable<Integer> info) {
         if (output instanceof final RemoteMeshTask.RemoteBuildOutput remote) {
             MeshyClient.markBuilt(section.getChunkX(), section.getChunkY(), section.getChunkZ(),
-                    MeshyClient.revision(section.getChunkX(), section.getChunkZ()));
+                    remote.revision());
         }
     }
 

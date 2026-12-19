@@ -448,6 +448,10 @@ public final class MeshGeneration {
     }
 
     public static byte[] fingerprint(final SectionSnapshot[] snapshots) {
+        return fingerprint(snapshots, 0);
+    }
+
+    public static byte[] fingerprint(final SectionSnapshot[] snapshots, final int minSectionY) {
         try {
             final DigestWords digest = new DigestWords(MessageDigest.getInstance("SHA-256"));
             hash(digest, MeshCapabilitiesPayload.PROTOCOL);
@@ -472,6 +476,7 @@ public final class MeshGeneration {
                     hash(digest, model.fluidLight());
                 }
             }
+            if (minSectionY != 0) hash(digest, minSectionY);
             return digest.digest();
         } catch (final NoSuchAlgorithmException exception) {
             throw new IllegalStateException(exception);

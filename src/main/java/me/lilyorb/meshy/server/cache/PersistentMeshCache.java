@@ -32,7 +32,7 @@ import org.slf4j.LoggerFactory;
 public final class PersistentMeshCache {
     private static final Logger LOGGER = LoggerFactory.getLogger("Meshy cache");
     private static final int MAGIC = 0x4d455348;
-    private static final int VERSION = 14;
+    private static final int VERSION = 15;
     private static final long REGION_LIMIT = 64L * 1024 * 1024;
     private static final int MAX_BYTES = 8 * 1024 * 1024;
     
@@ -97,10 +97,14 @@ public final class PersistentMeshCache {
                     || chunk.sectionCount() > MeshPayload.MAX_SECTIONS
                     || chunk.payloads().size() < chunk.sectionCount()
                     || chunk.payloads().size() > chunk.sectionCount() * MeshPayload.MAX_PARTS) return;
-            final byte[] bytes = encode(chunk);
-            if (bytes.length > MAX_BYTES) return;
             final Path key = file.toAbsolutePath().normalize();
             final var index = stripe(key);
+            synchronized (index) {
+                final Region region = index.get(key);
+                if (region != null && region.indexed && region.contains(pos, fingerprint)) return;
+            }
+            final byte[] bytes = encode(chunk);
+            if (bytes.length > MAX_BYTES) return;
             synchronized (index) {
                 index.computeIfAbsent(key, Region::new).save(pos, fingerprint, bytes);
             }
@@ -142,11 +146,15 @@ public final class PersistentMeshCache {
             }
         }
 
+        private boolean contains(final ChunkPos pos, final byte[] fingerprint) throws IOException {
+            final Entry old = entries.get(pos.pack());
+            return old != null && Arrays.equals(old.fingerprint(), fingerprint)
+                    && Files.isRegularFile(path) && Files.size(path) >= validEnd;
+        }
+
         private void save(final ChunkPos pos, final byte[] fingerprint, final byte[] bytes) throws IOException {
             this.index();
-            final Entry old = this.entries.get(pos.pack());
-            if (old != null && Arrays.equals(old.fingerprint(), fingerprint)
-                    && Files.isRegularFile(path) && Files.size(path) >= validEnd) return;
+            if (contains(pos, fingerprint)) return;
             final Path parent = path.getParent();
             if (parent != null) Files.createDirectories(parent);
             try (final RandomAccessFile file = new RandomAccessFile(this.path.toFile(), "rw")) {
@@ -244,14 +252,15 @@ public final class PersistentMeshCache {
             final List<MeshPayload> payloads = new ArrayList<>(count);
             int total = 0, completed = 0, part = 0, area = 0, models = 0;
             long y = 0, wireRevision = -1;
+            byte[] bytes = null;
             for (int index = 0; index < count; index++) {
                 final int length = input.readInt();
                 if (length <= 0 || length > 256 * 1024 || length > MAX_BYTES - total) return null;
                 total += length;
-                final byte[] bytes = new byte[length];
-                input.readFully(bytes);
+                if (bytes == null || bytes.length < length) bytes = new byte[length];
+                input.readFully(bytes, 0, length);
                 final RegistryFriendlyByteBuf buffer = new RegistryFriendlyByteBuf(
-                        Unpooled.wrappedBuffer(bytes), RegistryAccess.EMPTY);
+                        Unpooled.wrappedBuffer(bytes, 0, length), RegistryAccess.EMPTY);
                 try {
                     final MeshPayload stored = MeshPayload.CODEC.decode(buffer);
                     if (index == 0) { y = stored.sectionY(); wireRevision = stored.revision(); }

@@ -427,7 +427,7 @@ public final class Meshy implements ModInitializer {
                             StreamingMetrics.meshJob(System.nanoTime() - jobStart, false);
                             return generated;
                         }
-                        final byte[] fingerprint = MeshGeneration.fingerprint(snapshot);
+                        final byte[] fingerprint = MeshGeneration.fingerprint(snapshot, minSectionY);
                         final PersistentMeshCache.StoredChunk stored = PersistentMeshCache.load(
                                 cacheFile, pos, fingerprint, revision);
                         if (stored != null && stored.sectionCount() == snapshot.length

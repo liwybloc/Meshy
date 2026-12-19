@@ -111,10 +111,7 @@ public final class MeshParityCommand {
             player.sendSystemMessage(Component.literal("Meshy parity INCOMPLETE. Player or source chunk changed."));
             return;
         }
-        final boolean incomplete = result.missingChunks() != 0 || result.staleChunks() != 0
-                || result.digestMismatches() != 0 || result.missingSections() != 0 || result.unreadyChunks() != 0
-                || result.checkedSections() == 0;
-        final String status = incomplete ? "INCOMPLETE" : result.gpuMismatches() > 0 ? "FAIL" : "MATCH";
+        final String status = result.status();
         player.sendSystemMessage(Component.literal("Meshy production vertex comparison " + status + " · "
                 + result.checkedSections() + " paired sections, " + result.gpuMismatches()
                 + " mismatches. See meshy/parity_test in your game directory."));

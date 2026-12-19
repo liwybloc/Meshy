@@ -40,21 +40,25 @@ public final class VertexParity {
     private static void visit(final NativeSectionDump dump, final java.util.function.Consumer<Triangle> sink) {
         final Set<Integer> passes = new HashSet<>();
         for (final var pass : dump.passes()) {
-            if (pass.pass() < 0 || !passes.add(pass.pass()))
+            if (pass.pass() < 0 || pass.pass() > 2 || !passes.add(pass.pass()))
                 throw new IllegalArgumentException("Invalid or duplicate terrain pass " + pass.pass());
             final var bytes = ByteBuffer.wrap(pass.vertices()).order(ByteOrder.nativeOrder());
             final int[] spans = pass.segments();
-            if (spans.length % 2 != 0 || bytes.remaining() % 80 != 0)
+            if (spans.length > 14 || spans.length % 2 != 0 || bytes.remaining() % 80 != 0)
                 throw new IllegalArgumentException("Incomplete compact vertex data");
+            int occupied = 0;
             for (int i = 0; i < spans.length; i += 2) {
                 final int n = spans[i];
                 final int facing = spans[i + 1];
+                if (facing < 0 || facing > 6 || n > 0 && (occupied & 1 << facing) != 0)
+                    throw new IllegalArgumentException("Invalid or duplicate culling segment " + facing);
+                if (n > 0) occupied |= 1 << facing;
                 if (n < 0 || n % 4 != 0 || n > bytes.remaining() / 20)
                     throw new IllegalArgumentException("Bad vertex segment");
                 for (int k = 0; k < n; k += 4) {
                     final Vertex a = vertex(bytes);
-                    Vertex b = vertex(bytes);
-                    Vertex c = vertex(bytes);
+                    final Vertex b = vertex(bytes);
+                    final Vertex c = vertex(bytes);
                     final Vertex d = vertex(bytes);
                     final var first = new Triangle(pass.pass(), facing, a, b, c);
                     final var second = new Triangle(pass.pass(), facing, c, d, a);
@@ -183,6 +187,10 @@ public final class VertexParity {
     }
 
     private static Map<Triangle,Integer> unmatched(final NativeSectionDump expected, final NativeSectionDump actual) {
+        if (sameBuffers(expected, actual)) {
+            visit(expected, ignored -> {});
+            return Map.of();
+        }
         final Map<Triangle,Integer> remaining = new LinkedHashMap<>();
         visit(expected, t -> merge(remaining, rotate(t), 1));
         visit(actual, t -> merge(remaining, rotate(t), -1));
@@ -195,20 +203,41 @@ public final class VertexParity {
 
     private static List<String> compare(final Map<Triangle,Integer> remaining) {
         if (remaining.isEmpty()) return List.of();
-        final List<Triangle> a=new ArrayList<>();
-        final List<Triangle> b=new ArrayList<>();
-        remaining.forEach((t,count) -> {
+        boolean missing = false, extra = false;
+        for (final int value : remaining.values()) {
+            missing |= value > 0;
+            extra |= value < 0;
+            if (missing && extra) break;
+        }
+        if (!extra) return List.of("missing geometry");
+        if (!missing) return List.of("unexpected geometry");
+        final List<Triangle> a = new ArrayList<>();
+        final List<Triangle> b = new ArrayList<>();
+        int divisor = 0;
+        for (final int count : remaining.values()) {
+            divisor = (int) gcd(divisor, count);
+            if (divisor == 1) break;
+        }
+        for (final var entry : remaining.entrySet()) {
+            final int count = entry.getValue();
             final var side = count > 0 ? a : b;
-            for (int i=0; i<Math.abs(count); i++) side.add(t);
-        });
+            final int copies = Math.abs(count) / divisor;
+            for (int i = 0; i < copies; i++) side.add(entry.getKey());
+        }
         final List<String> failures=new ArrayList<>();
-        if (sameField(a,b,-2)) return List.of();
         if (!sameCoverage(a,b)) {
             if (sameCoverage(withoutRouting(a,true),withoutRouting(b,true))) failures.add("render pass");
             else if (sameCoverage(withoutRouting(a,false),withoutRouting(b,false))) failures.add("culling segment");
-            else failures.add("coverage/winding/pass/culling");
+            else if (sameCoverage(withoutRouting(withoutRouting(a,true),false),
+                    withoutRouting(withoutRouting(b,true),false))) {
+                failures.add("render pass");
+                failures.add("culling segment");
+            } else if (sameCoverage(a, reversed(b))) failures.add("reversed winding");
+            else failures.add("surface coverage or mixed orientation");
+            return List.copyOf(failures);
         }
-        else for (int i=0;i<FIELDS.length;i++) if (!sameField(a,b,i)) failures.add(FIELDS[i]);
+        if (sameField(a,b,-2)) return List.of();
+        for (int i=0;i<FIELDS.length;i++) if (!sameField(a,b,i)) failures.add(FIELDS[i]);
         if (failures.isEmpty()) failures.add("overlapping attribute association");
         return List.copyOf(failures);
     }
@@ -259,5 +288,23 @@ public final class VertexParity {
         for (final Triangle t : source)
             result.add(new Triangle(pass ? 0 : t.pass(), pass ? t.facing() : 0, t.a(), t.b(), t.c()));
         return result;
+    }
+
+    private static List<Triangle> reversed(final List<Triangle> source) {
+        final List<Triangle> result = new ArrayList<>(source.size());
+        for (final Triangle t : source)
+            result.add(new Triangle(t.pass(), t.facing(), t.a(), t.c(), t.b()));
+        return result;
+    }
+
+    private static boolean sameBuffers(final NativeSectionDump expected, final NativeSectionDump actual) {
+        if (expected.passes().size() != actual.passes().size()) return false;
+        for (int i = 0; i < expected.passes().size(); i++) {
+            final var a = expected.passes().get(i);
+            final var b = actual.passes().get(i);
+            if (a.pass() != b.pass() || !Arrays.equals(a.segments(), b.segments())
+                    || !Arrays.equals(a.vertices(), b.vertices())) return false;
+        }
+        return true;
     }
 }

@@ -44,7 +44,10 @@ public final class MeshyClient implements ClientModInitializer {
         return result;
     }
     public static Set<ChunkPos> drainChanges(final boolean reset) {
-        if (reset) CHANGED.addAll(MESHES.keySet());
+        if (reset) {
+            RECEIPTS.resetUploads();
+            CHANGED.addAll(MESHES.keySet());
+        }
         if (CHANGED.isEmpty()) return Set.of();
         final var result = Set.copyOf(CHANGED);
         CHANGED.clear();
@@ -127,9 +130,8 @@ public final class MeshyClient implements ClientModInitializer {
     }
     
     private static Assembly pending;
-    private static final Map<ChunkPos, Long> NEED_ACK = new HashMap<>();
+    private static final BuildReceipts RECEIPTS = new BuildReceipts();
     private static final Map<ChunkPos, Long> REVISIONS = new HashMap<>();
-    private static final Map<ChunkPos, Set<Integer>> BUILT = new HashMap<>();
     private static ClientLevel currentLevel;
 
     @Override
@@ -196,34 +198,22 @@ public final class MeshyClient implements ClientModInitializer {
     public static void recordRetainedSection() { RETAINED_SECTIONS.incrementAndGet(); }
 
     public static void markBuilt(final int x, final int y, final int z, final long revision) {
-        final ChunkPos pos = new ChunkPos(x, z);
-        if (!NEED_ACK.containsKey(pos) || REVISIONS.getOrDefault(pos, -1L) != revision) return;
-        if (!MESHES.getOrDefault(pos, Map.of()).containsKey(y)) return;
-        BUILT.computeIfAbsent(pos, ignored -> new HashSet<>()).add(y);
+        RECEIPTS.built(new ChunkPos(x, z), y, revision);
     }
 
     public static void flushReadyAcks() {
-        if (!negotiated || !ClientPlayNetworking.canSend(MeshReadyPayload.TYPE)) return;
-        for (final var it = NEED_ACK.keySet().iterator(); it.hasNext();) {
-            final ChunkPos pos = it.next();
-            final long revision = REVISIONS.getOrDefault(pos, -1L);
-            if (revision < 0) continue;
-            if (!BUILT.getOrDefault(pos, Set.of()).containsAll(MESHES.get(pos).keySet())) continue;
-            ClientPlayNetworking.send(new MeshReadyPayload(pos.x(), pos.z(), revision, NEED_ACK.get(pos)));
-            it.remove();
-            BUILT.remove(pos);
-        }
+        if (!RECEIPTS.hasReady() || !negotiated || !ClientPlayNetworking.canSend(MeshReadyPayload.TYPE)) return;
+        RECEIPTS.flush(ClientPlayNetworking::send);
     }
 
     private static void clear() {
         MeshParityAudit.clear();
         pending = null;
-        NEED_ACK.clear();
+        RECEIPTS.clear();
         REVISIONS.clear();
         MESHES.clear();
         CHANGED.clear();
         AUTHORITY_CHANGED.clear();
-        BUILT.clear();
         rebuildBatches = rebuildRequests = staleOutputs = 0;
         completedChunks = 0;
         unloadedChunks = 0;
@@ -243,11 +233,10 @@ public final class MeshyClient implements ClientModInitializer {
             if (payload.revision() < current) return;
             unloadedChunks++;
             pending = null;
-            NEED_ACK.remove(pos);
+            RECEIPTS.remove(pos);
             MESHES.remove(pos);
             CHANGED.add(pos);
             REVISIONS.remove(pos);
-            BUILT.remove(pos);
             if (currentLevel != null && currentLevel.getChunkSource().getChunk(
                     pos.x(), pos.z(), ChunkStatus.FULL, false) == null) {
                 currentLevel.getEntityStorage().stopTicking(pos);
@@ -285,9 +274,9 @@ public final class MeshyClient implements ClientModInitializer {
         MESHES.put(pos, published);
         CHANGED.add(pos);
         REVISIONS.put(pos, transaction.revision());
-        BUILT.remove(pos);
-        if (batch.needsAck()) NEED_ACK.put(pos,batch.ticket());
-        else NEED_ACK.remove(pos);
+        if (batch.needsAck()) RECEIPTS.begin(pos, transaction.revision(), batch.ticket(),
+                currentLevel.getMinSectionY(), batch.sections());
+        else RECEIPTS.remove(pos);
         completedChunks++;
         assemblyNanos += System.nanoTime() - transaction.started();
         if (batch.base() == -1) currentLevel.onChunkLoaded(pos);
