@@ -9,7 +9,7 @@ import org.jspecify.annotations.NonNull;
 public record MeshAuditRequestPayload(long nonce, int chunkX, int chunkZ, long revision,
                                       long contentHash, int sectionCount, int partCount, long scene)
         implements CustomPacketPayload {
-    public MeshAuditRequestPayload(long nonce, int x, int z, long revision, long hash, int sections, int parts) {
+    public MeshAuditRequestPayload(final long nonce, final int x, final int z, final long revision, final long hash, final int sections, final int parts) {
         this(nonce,x,z,revision,hash,sections,parts,0);
     }
     public static final Type<MeshAuditRequestPayload> TYPE =

@@ -38,9 +38,9 @@ public abstract class RemoteBiomeMixin {
             final SectionPos pos,
             final CallbackInfo ci
     ) {
-        if (!(level instanceof ClientLevel clientLevel)) return;
+        if (!(level instanceof final ClientLevel clientLevel)) return;
 
-        // Preserve authoritative vanilla biome data.
+        
         if (clientLevel.getChunkSource()
                 .getChunk(pos.x(), pos.z(), false) != null) {
             return;
@@ -63,6 +63,7 @@ public abstract class RemoteBiomeMixin {
             final var palette = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<Holder<Biome>>();
             for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
                 final int id = SectionBiomes.get(biomeIds, x, y, z);
+                if (id == biomeIds[0]) continue;
                 Holder<Biome> biome = palette.get(id);
                 if (biome == null) {
                     biome = registry.get(id).orElse(null);

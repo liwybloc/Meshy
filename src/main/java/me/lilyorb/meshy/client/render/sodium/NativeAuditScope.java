@@ -1,6 +1,5 @@
 package me.lilyorb.meshy.client.render.sodium;
 
-/** Task creation is synchronous on the render thread; the task then owns its native world slice. */
 public final class NativeAuditScope {
     private static final ThreadLocal<Boolean> ACTIVE = ThreadLocal.withInitial(() -> false);
 

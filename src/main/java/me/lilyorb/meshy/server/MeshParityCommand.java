@@ -43,8 +43,8 @@ public final class MeshParityCommand {
 
     private static int run(final CommandSourceStack source) throws CommandSyntaxException {
         final ServerPlayer player = source.getPlayerOrException();
-        long now = System.nanoTime();
-        Long last = LAST_START.get(player);
+        final long now = System.nanoTime();
+        final Long last = LAST_START.get(player);
         if (last != null && now - last < 30_000_000_000L) {
             source.sendFailure(Component.literal("Please wait 30 seconds between Meshy audits."));
             return 0;
@@ -68,7 +68,7 @@ public final class MeshParityCommand {
         }
         final long nonce = ++nextNonce;
         final var level = player.level();
-        Pending pending = new Pending(nonce, level, pos, Meshy.auditRevision(level,pos));
+        final Pending pending = new Pending(nonce, level, pos, Meshy.auditRevision(level,pos));
         PENDING.put(player, pending);
         job.whenComplete((prepared, error) -> source.getServer().execute(() -> {
             if (PENDING.get(player) != pending) return;
@@ -82,7 +82,7 @@ public final class MeshParityCommand {
             final long scene;
             try {
                 scene = me.lilyorb.meshy.AuditScene.sample(level,pos.x(),pos.z());
-            } catch (IllegalStateException missing) {
+            } catch (final IllegalStateException missing) {
                 PENDING.remove(player);
                 player.sendSystemMessage(Component.literal("Meshy parity needs nine loaded chunks."));
                 return;
@@ -111,10 +111,10 @@ public final class MeshParityCommand {
             player.sendSystemMessage(Component.literal("Meshy parity INCOMPLETE. Player or source chunk changed."));
             return;
         }
-        boolean incomplete = result.missingChunks() != 0 || result.staleChunks() != 0
+        final boolean incomplete = result.missingChunks() != 0 || result.staleChunks() != 0
                 || result.digestMismatches() != 0 || result.missingSections() != 0 || result.unreadyChunks() != 0
                 || result.checkedSections() == 0;
-        String status = incomplete ? "INCOMPLETE" : result.gpuMismatches() > 0 ? "FAIL" : "MATCH";
+        final String status = incomplete ? "INCOMPLETE" : result.gpuMismatches() > 0 ? "FAIL" : "MATCH";
         player.sendSystemMessage(Component.literal("Meshy production vertex comparison " + status + " · "
                 + result.checkedSections() + " paired sections, " + result.gpuMismatches()
                 + " mismatches. See meshy/parity_test in your game directory."));

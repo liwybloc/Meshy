@@ -33,14 +33,31 @@ public final class MeshGeneration {
         final LevelChunkSection[] sections = chunk.getSections();
         final SectionSnapshot[] snapshots = new SectionSnapshot[sections.length];
         final ChunkPos pos = chunk.getPos();
-        final LevelChunk west = level.getChunkSource().getChunkNow(pos.x() - 1, pos.z());
-        final LevelChunk east = level.getChunkSource().getChunkNow(pos.x() + 1, pos.z());
-        final LevelChunk north = level.getChunkSource().getChunkNow(pos.x(), pos.z() - 1);
-        final LevelChunk south = level.getChunkSource().getChunkNow(pos.x(), pos.z() + 1);
+        
+        final LevelChunk[] neighborhood = new LevelChunk[9];
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+            neighborhood[(dz + 1) * 3 + dx + 1] = dx == 0 && dz == 0 ? chunk
+                    : level.getChunkSource().getChunkNow(pos.x() + dx, pos.z() + dz);
+        }
+        final LevelChunk west = neighborhood[3], east = neighborhood[5];
+        final LevelChunk north = neighborhood[1], south = neighborhood[7];
         final var biomeRegistry = level.registryAccess().lookupOrThrow(Registries.BIOME);
+        final int[] lightCell = new int[3];
+        final BlockPos.MutableBlockPos lightPosition = new BlockPos.MutableBlockPos();
+        final BlockPos.MutableBlockPos modelPosition = new BlockPos.MutableBlockPos();
+        final BlockPos.MutableBlockPos aoPosition = new BlockPos.MutableBlockPos();
+        final ModelAo ao = new ModelAo();
+        final LastMaterial<BlockState> materials = new LastMaterial<>(MeshGeneration::material);
+        final BlockPos.MutableBlockPos fluidPosition = new BlockPos.MutableBlockPos();
+        final int minSectionY = chunk.getMinSectionY();
         for (int sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
             final LevelChunkSection section = sections[sectionIndex];
-            int[] biomeIds = new int[] {biomeRegistry.getId(section.getBiome(0, 0, 0).value())};
+            final int firstBiome = biomeRegistry.getId(section.getBiome(0, 0, 0).value());
+            int[] biomeIds = new int[] {firstBiome};
+            if (sectionIndex > 0) {
+                final int[] prior = snapshots[sectionIndex - 1].biomeIds();
+                if (prior.length == 1 && prior[0] == firstBiome) biomeIds = prior;
+            }
 
             if (section.getBiomes().bitsPerEntry() != 0) {
                 for (int y = 0; y < 16; y++) {
@@ -50,7 +67,7 @@ public final class MeshGeneration {
                             if (biomeIds.length == 1 && id != biomeIds[0]) {
                                 final int first = biomeIds[0];
                                 biomeIds = new int[4096];
-                                Arrays.fill(biomeIds, first);
+                                Arrays.fill(biomeIds, 0, biomeIndex(x, y, z), first);
                             }
                             if (biomeIds.length != 1) biomeIds[biomeIndex(x, y, z)] = id;
                         }
@@ -62,62 +79,70 @@ public final class MeshGeneration {
                 snapshots[sectionIndex] = SectionSnapshot.air(biomeIds);
                 continue;
             }
-            final int[] halo = new int[GreedyMesher.INPUT_SIZE];
-            final int[] faceProperties = new int[6 * 4096];
-            final short[] lightHalo = new short[GreedyMesher.INPUT_SIZE];
-            Arrays.fill(lightHalo, (short) -1);
-            final int[] lightCell = new int[3];
-            final BlockPos.MutableBlockPos lightPosition = new BlockPos.MutableBlockPos();
+            int[] halo = null;
+            int[] faceProperties = null;
             final List<MeshPayload.ModelBlock> models = new ArrayList<>();
             {
                 for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
                     final BlockState state = section.getBlockState(x, y, z);
                     if (state.isAir()) continue;
-                    final int id = material(state);
+                    final int id = materials.get(state);
                     if (id > 0) {
+                        if (halo == null) halo = new int[GreedyMesher.INPUT_SIZE];
                         halo[GreedyMesher.index(x, y, z)] = id;
                     } else {
-                        final BlockPos worldPos = new BlockPos(pos.x() * 16 + x,
-                                (chunk.getMinSectionY() + sectionIndex) * 16 + y, pos.z() * 16 + z);
-                        final int faces = fluidFaces(chunk, west, east, north, south, worldPos, state);
+                        final BlockPos worldPos = modelPosition.set(pos.x() * 16 + x,
+                                (minSectionY + sectionIndex) * 16 + y, pos.z() * 16 + z);
+                        final int faces = fluidFaces(chunk, west, east, north, south, worldPos, state, fluidPosition);
                         if (faces == 0 && state.getRenderShape() == RenderShape.INVISIBLE
                                 && x > 0 && x < 15 && z > 0 && z < 15) continue;
                         final int blockLight = light(level, worldPos);
                         models.add(new MeshPayload.ModelBlock(y << 8 | z << 4 | x, Block.getId(state),
                                 blockLight, SectionBiomes.get(biomeIds, x, y, z), faces,
-                                faces == 0 ? 0 : fluidHeights(level, worldPos, state.getFluidState()),
-                                modelAo(level, worldPos), faces == 0 ? blockLight
+                                faces == 0 ? 0 : fluidHeights(neighborhood, pos, worldPos, state.getFluidState()),
+                                ao.sample((dx, dy, dz) -> modelOccluder(neighborhood, pos, aoPosition.set(worldPos.getX() + dx, worldPos.getY() + dy, worldPos.getZ() + dz))), faces == 0 ? blockLight
                                         : FluidSamples.maxLight(blockLight, light(level, worldPos.above()))));
                     }
                 }
             }
-            copyHorizontalHalo(halo, west, sectionIndex, -1, 0);
-            copyHorizontalHalo(halo, east, sectionIndex, 16, 0);
-            copyHorizontalHalo(halo, north, sectionIndex, -1, 2);
-            copyHorizontalHalo(halo, south, sectionIndex, 16, 2);
-            copyVerticalHalo(halo, sections, sectionIndex - 1, -1);
-            copyVerticalHalo(halo, sections, sectionIndex + 1, 16);
+            if (halo == null) {
+                snapshots[sectionIndex] = SectionSnapshot.noFaces(biomeIds, models);
+                continue;
+            }
+            final short[] lightHalo = new short[GreedyMesher.INPUT_SIZE];
+            Arrays.fill(lightHalo, (short) -1);
+            copyHorizontalHalo(halo, west, sectionIndex, -1, 0, materials);
+            copyHorizontalHalo(halo, east, sectionIndex, 16, 0, materials);
+            copyHorizontalHalo(halo, north, sectionIndex, -1, 2, materials);
+            copyHorizontalHalo(halo, south, sectionIndex, 16, 2, materials);
+            copyVerticalHalo(halo, sections, sectionIndex - 1, -1, materials);
+            copyVerticalHalo(halo, sections, sectionIndex + 1, 16, materials);
             {
                 for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
                     if (halo[GreedyMesher.index(x, y, z)] == 0) continue;
                     final int cell = y << 8 | z << 4 | x;
+                    int biomeProperty = -1;
                     for (int direction = 0; direction < 6; direction++) {
                         final Direction side = DIRECTIONS[direction];
                         if (halo[GreedyMesher.index(x + side.getStepX(), y + side.getStepY(),
                                 z + side.getStepZ())] != 0) continue;
-                        captureFaceLight(level, pos, chunk.getMinSectionY() + sectionIndex,
+                        captureFaceLight(level, pos, minSectionY + sectionIndex,
                                 halo, lightHalo, lightCell, lightPosition,
                                 west != null, east != null, north != null, south != null,
                                 x, y, z, direction);
                         final int outsideLight = lightHalo[GreedyMesher.index(
                                 x + side.getStepX(), y + side.getStepY(), z + side.getStepZ())];
-                        faceProperties[direction * 4096 + cell] = SectionBiomes.get(biomeIds, x, y, z) << 8
+                        if (biomeProperty == -1) biomeProperty = SectionBiomes.get(biomeIds, x, y, z) << 8;
+                        if (faceProperties == null) faceProperties = new int[6 * 4096];
+                        faceProperties[direction * 4096 + cell] = biomeProperty
                                 | (outsideLight >= 0 ? outsideLight : light(level, lightPosition.set(pos.x() * 16 + x,
-                                        (chunk.getMinSectionY() + sectionIndex) * 16 + y + 1, pos.z() * 16 + z)));
+                                        (minSectionY + sectionIndex) * 16 + y + 1, pos.z() * 16 + z)));
                     }
                 }
             }
-            snapshots[sectionIndex] = new SectionSnapshot(halo, faceProperties, lightHalo, SectionBiomes.compact(biomeIds), List.copyOf(models));
+            snapshots[sectionIndex] = faceProperties == null
+                    ? SectionSnapshot.noFaces(biomeIds, models)
+                    : new SectionSnapshot(halo, faceProperties, lightHalo, SectionBiomes.compact(biomeIds), List.copyOf(models));
         }
         return snapshots;
     }
@@ -133,28 +158,16 @@ public final class MeshGeneration {
         return level.getBrightness(LightLayer.SKY, pos) << 4 | level.getBrightness(LightLayer.BLOCK, pos);
     }
 
-    private static boolean modelOccluder(ServerLevel level, BlockPos pos) {
-        final LevelChunk chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+    private static LevelChunk neighborAt(final LevelChunk[] neighborhood, final ChunkPos origin, final BlockPos pos) {
+        final int index = SnapshotNeighborhood.index(origin.x(), origin.z(), pos.getX(), pos.getZ());
+        return index < 0 ? null : neighborhood[index];
+    }
+
+    private static boolean modelOccluder(final LevelChunk[] neighborhood, final ChunkPos origin, final BlockPos pos) {
+        final LevelChunk chunk = neighborAt(neighborhood, origin, pos);
         if (chunk == null) return false;
         final BlockState state = chunk.getBlockState(pos);
         return state.isSolidRender() || state.is(BlockTags.LEAVES);
-    }
-
-    private static long modelAo(ServerLevel level, BlockPos pos) {
-        long result = 0;
-        for (int d = 0; d < 6; d++) {
-            final BlockPos outside = pos.relative(DIRECTIONS[d]);
-            final int u = (d / 2 + 1) % 3, v = (d / 2 + 2) % 3;
-            for (int c = 0; c < 4; c++) {
-                final Direction du = DIRECTIONS[u * 2 + (c >= 2 ? 1 : 0)];
-                final Direction dv = DIRECTIONS[v * 2 + (c == 1 || c == 2 ? 1 : 0)];
-                int shade = (modelOccluder(level, outside.relative(du)) ? 1 : 0)
-                        + (modelOccluder(level, outside.relative(dv)) ? 1 : 0)
-                        + (modelOccluder(level, outside.relative(du).relative(dv)) ? 1 : 0);
-                result |= (long) shade << (d * 8 + c * 2);
-            }
-        }
-        return result;
     }
 
     private static void captureFaceLight(final ServerLevel level, final ChunkPos chunk,
@@ -187,43 +200,45 @@ public final class MeshGeneration {
 
     private static int fluidFaces(final LevelChunk center, final LevelChunk west, final LevelChunk east,
                                   final LevelChunk north, final LevelChunk south,
-                                  final BlockPos pos, final BlockState state) {
-        if (state.getFluidState().isEmpty()) return 0;
+                                  final BlockPos pos, final BlockState state, final BlockPos.MutableBlockPos adjacent) {
+        final var fluid = state.getFluidState();
+        if (fluid.isEmpty()) return 0;
         int visible = 0;
         for (int direction = 0; direction < 6; direction++) {
             final Direction side = DIRECTIONS[direction];
-            final BlockPos adjacent = pos.relative(side);
+            adjacent.set(pos.getX() + side.getStepX(), pos.getY() + side.getStepY(), pos.getZ() + side.getStepZ());
             final LevelChunk chunk = side == Direction.WEST && (pos.getX() & 15) == 0 ? west
                     : side == Direction.EAST && (pos.getX() & 15) == 15 ? east
                     : side == Direction.NORTH && (pos.getZ() & 15) == 0 ? north
                     : side == Direction.SOUTH && (pos.getZ() & 15) == 15 ? south : center;
             if (chunk != null && chunk.getBlockState(adjacent).getFluidState().getType()
-                    != state.getFluidState().getType()) visible |= 1 << direction;
+                    != fluid.getType()) visible |= 1 << direction;
         }
         return visible;
     }
 
-    private static int fluidHeights(final ServerLevel level, final BlockPos pos, final FluidState fluid) {
-        float center = fluidSample(level,pos,fluid);
+    private static int fluidHeights(final LevelChunk[] neighborhood, final ChunkPos origin, final BlockPos pos, final FluidState fluid) {
+        final float center = fluidSample(neighborhood,origin,pos,fluid);
         if (center >= 1) return -1;
-        float west = fluidSample(level,pos.offset(-1,0,0),fluid);
-        float east = fluidSample(level,pos.offset(1,0,0),fluid);
-        float north = fluidSample(level,pos.offset(0,0,-1),fluid);
-        float south = fluidSample(level,pos.offset(0,0,1),fluid);
+        final float west = fluidSample(neighborhood,origin,pos.offset(-1,0,0),fluid);
+        final float east = fluidSample(neighborhood,origin,pos.offset(1,0,0),fluid);
+        final float north = fluidSample(neighborhood,origin,pos.offset(0,0,-1),fluid);
+        final float south = fluidSample(neighborhood,origin,pos.offset(0,0,1),fluid);
         int packed = 0;
         for (int corner = 0; corner < 4; corner++) {
-            int dx = corner < 2 ? -1 : 1;
-            int dz = corner == 0 || corner == 3 ? -1 : 1;
-            float a = dx < 0 ? west : east, b = dz < 0 ? north : south;
-            float diagonal = FluidSamples.usesDiagonal(a,b) && a < 1 && b < 1
-                    ? fluidSample(level,pos.offset(dx,0,dz),fluid) : -1;
+            final int dx = corner < 2 ? -1 : 1;
+            final int dz = corner == 0 || corner == 3 ? -1 : 1;
+            final float a = dx < 0 ? west : east;
+            final float b = dz < 0 ? north : south;
+            final float diagonal = FluidSamples.usesDiagonal(a,b) && a < 1 && b < 1
+                    ? fluidSample(neighborhood,origin,pos.offset(dx,0,dz),fluid) : -1;
             packed |= FluidSamples.encode(FluidSamples.height(center,a,b,diagonal)) << (corner * 8);
         }
         return packed;
     }
 
-    private static float fluidSample(final ServerLevel level, final BlockPos pos, final FluidState fluid) {
-        final LevelChunk chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+    private static float fluidSample(final LevelChunk[] neighborhood, final ChunkPos origin, final BlockPos pos, final FluidState fluid) {
+        final LevelChunk chunk = neighborAt(neighborhood, origin, pos);
         if (chunk == null) return fluid.getOwnHeight();
         final BlockState state = chunk.getBlockState(pos);
         final FluidState sample = state.getFluidState();
@@ -235,7 +250,8 @@ public final class MeshGeneration {
     }
 
     private static void copyHorizontalHalo(final int[] halo, final LevelChunk neighbor,
-                                           final int sectionIndex, final int edge, final int axis) {
+                                           final int sectionIndex, final int edge, final int axis,
+                                           final LastMaterial<BlockState> materials) {
         if (neighbor == null || sectionIndex >= neighbor.getSections().length) return;
         final LevelChunkSection section = neighbor.getSections()[sectionIndex];
         if (section.hasOnlyAir()) return;
@@ -243,39 +259,44 @@ public final class MeshGeneration {
         for (int y = 0; y < 16; y++) for (int u = 0; u < 16; u++) {
             final BlockState state = axis == 0 ? section.getBlockState(source, y, u)
                     : section.getBlockState(u, y, source);
-            halo[axis == 0 ? GreedyMesher.index(edge, y, u) : GreedyMesher.index(u, y, edge)] = material(state);
+            halo[axis == 0 ? GreedyMesher.index(edge, y, u) : GreedyMesher.index(u, y, edge)] = materials.get(state);
         }
     }
 
     private static void copyVerticalHalo(final int[] halo, final LevelChunkSection[] sections,
-                                         final int sectionIndex, final int edge) {
+                                         final int sectionIndex, final int edge, final LastMaterial<BlockState> materials) {
         if (sectionIndex < 0 || sectionIndex >= sections.length || sections[sectionIndex].hasOnlyAir()) return;
         final int source = edge == -1 ? 15 : 0;
         for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-            halo[GreedyMesher.index(x, edge, z)] = material(sections[sectionIndex].getBlockState(x, source, z));
+            halo[GreedyMesher.index(x, edge, z)] = materials.get(sections[sectionIndex].getBlockState(x, source, z));
         }
     }
 
     public static PreparedChunk mesh(final ChunkPos pos, final int minSectionY,
                                       final long revision, final SectionSnapshot[] snapshots) {
-        final List<MeshPayload> payloads = new ArrayList<>();
+        final List<MeshPayload> payloads = new ArrayList<>(snapshots.length);
         int sectionCount = 0;
+        final LightingScratch scratch = new LightingScratch();
         for (int sectionIndex = 0; sectionIndex < snapshots.length; sectionIndex++) {
             final SectionSnapshot snapshot = snapshots[sectionIndex];
-            if (snapshot.halo().length == 0) {
+            if (snapshot.halo().length == 0 && snapshot.models().size() <= MeshPayload.MAX_QUADS) {
                 payloads.add(new MeshPayload(pos.x(), pos.z(), minSectionY + sectionIndex, revision,
-                        0, true, snapshot.biomeIds(), List.of(), List.of()));
+                        0, true, snapshot.biomeIds(), List.of(), List.copyOf(snapshot.models())));
                 sectionCount++;
                 continue;
             }
-            final List<GreedyMesher.Quad> geometry = GreedyMesher.mesh(snapshot.halo(),
-                    (direction, x, y, z) -> snapshot.faceProperties()[direction * 4096
-                            + (y << 8 | z << 4 | x)]);
-            final List<MeshPayload.ModelBlock> models = snapshots[sectionIndex].models();
+            final List<MeshPayload.ModelBlock> models = snapshot.models();
             sectionCount++;
-            final List<MeshPayload.Quad> quads = new ArrayList<>(geometry.size());
-            for (final GreedyMesher.Quad quad : geometry) {
-                appendLitQuads(snapshot, quad, quads);
+            final List<MeshPayload.Quad> quads = new ArrayList<>();
+            if (snapshot.halo().length != 0) {
+                GreedyMesher.emit(snapshot.halo(),
+                        (direction, x, y, z) -> snapshot.faceProperties()[direction * 4096 + (y << 8 | z << 4 | x)],
+                        quad -> appendLitQuads(snapshot, quad, quads, scratch));
+            }
+            if (quads.size() <= MeshPayload.MAX_QUADS && models.size() <= MeshPayload.MAX_QUADS) {
+                payloads.add(new MeshPayload(pos.x(), pos.z(), minSectionY + sectionIndex, revision,
+                        0, true, snapshot.biomeIds(), List.copyOf(quads), List.copyOf(models)));
+                continue;
             }
             final int parts = Math.max(1, Math.max((quads.size() + MeshPayload.MAX_QUADS - 1) / MeshPayload.MAX_QUADS,
                     (models.size() + MeshPayload.MAX_QUADS - 1) / MeshPayload.MAX_QUADS));
@@ -293,8 +314,24 @@ public final class MeshGeneration {
         return new PreparedChunk(revision, sectionCount, List.copyOf(payloads));
     }
 
+    private static final class LightingScratch {
+        private int[] lights;
+        private int[] ao;
+        private boolean[] used;
+
+        private void prepare(final int cells) {
+            if (lights != null) {
+                Arrays.fill(used, 0, cells, false);
+                return;
+            }
+            lights = new int[256];
+            ao = new int[256];
+            used = new boolean[256];
+        }
+    }
+
     private static void appendLitQuads(final SectionSnapshot snapshot, final GreedyMesher.Quad quad,
-                                       final List<MeshPayload.Quad> output) {
+                                       final List<MeshPayload.Quad> output, final LightingScratch scratch) {
         final int width = quad.width(), height = quad.height();
         if (width == 1 && height == 1) {
             output.add(new MeshPayload.Quad(quad.material(), quad.direction(), quad.x(), quad.y(), quad.z(),
@@ -302,9 +339,10 @@ public final class MeshGeneration {
                     cornerLights(snapshot, quad), cornerAo(snapshot, quad)));
             return;
         }
-        final int[] lights = new int[width * height];
-        final int[] ao = new int[width * height];
-        final boolean[] used = new boolean[width * height];
+        scratch.prepare(width * height);
+        final int[] lights = scratch.lights;
+        final int[] ao = scratch.ao;
+        final boolean[] used = scratch.used;
         for (int row = 0; row < height; row++) for (int col = 0; col < width; col++) {
             final int i = row * width + col;
             final GreedyMesher.Quad cell = subQuad(quad, col, row, 1, 1);
@@ -315,8 +353,8 @@ public final class MeshGeneration {
             final int i = row * width + col;
             if (used[i]) continue;
             int w = 1, h = 1;
-            // Interpolating one varying set of corners over multiple blocks is not equivalent
-            // to interpolating each block's own corners. Constant fields can be merged safely.
+            
+            
             if (lights[i] == (lights[i] & 255) * 0x01010101
                     && ao[i] == (ao[i] & 3) * 0x55) {
                 while (col + w < width && sameLighting(i, i + w, lights, ao, used)) w++;
@@ -344,37 +382,37 @@ public final class MeshGeneration {
     private static GreedyMesher.Quad subQuad(final GreedyMesher.Quad quad, final int col,
                                              final int row, final int width, final int height) {
         final int axis = quad.direction() / 2;
-        final int[] origin = {quad.x(), quad.y(), quad.z()};
-        origin[(axis + 1) % 3] += col;
-        origin[(axis + 2) % 3] += row;
-        return new GreedyMesher.Quad(quad.material(), quad.direction(), origin[0], origin[1],
-                origin[2], width, height, quad.property());
+        final int x = quad.x() + (axis == 0 ? 0 : axis == 1 ? row : col);
+        final int y = quad.y() + (axis == 1 ? 0 : axis == 2 ? row : col);
+        final int z = quad.z() + (axis == 2 ? 0 : axis == 0 ? row : col);
+        return new GreedyMesher.Quad(quad.material(), quad.direction(), x, y, z, width, height, quad.property());
     }
 
     private static final int[] STRIDE = {1, GreedyMesher.EXTENT * GreedyMesher.EXTENT, GreedyMesher.EXTENT};
 
-    private static int coord(GreedyMesher.Quad q, int axis) {
+    private static int coord(final GreedyMesher.Quad q, final int axis) {
         return axis == 0 ? q.x() : axis == 1 ? q.y() : q.z();
     }
 
-    private static int outside(GreedyMesher.Quad q) {
+    private static int outside(final GreedyMesher.Quad q) {
         return GreedyMesher.index(q.x(), q.y(), q.z())
                 - ((q.direction() & 1) == 0 ? STRIDE[q.direction() / 2] : 0);
     }
 
-    // Called on individual cells only, in low-low, low-high, high-high, high-low order.
-    private static int cornerLights(SectionSnapshot snapshot, GreedyMesher.Quad q) {
+    
+    private static int cornerLights(final SectionSnapshot snapshot, final GreedyMesher.Quad q) {
         final int axis = q.direction() / 2, u = (axis + 1) % 3, v = (axis + 2) % 3;
         final int center = outside(q), face = q.property() & 255;
         int packed = 0;
         for (int c = 0; c < 4; c++) {
-            int du = c >= 2 ? 1 : -1, dv = c == 1 || c == 2 ? 1 : -1;
+            final int du = c >= 2 ? 1 : -1;
+            final int dv = c == 1 || c == 2 ? 1 : -1;
             int light = face;
             if ((coord(q, u) + du & ~15) == 0 && (coord(q, v) + dv & ~15) == 0) {
                 int sky = 0, block = 0, count = 0;
                 for (int j = 0; j < 4; j++) {
-                    int i = center + (j & 1) * du * STRIDE[u] + (j >>> 1) * dv * STRIDE[v];
-                    int sample = snapshot.lightHalo()[i];
+                    final int i = center + (j & 1) * du * STRIDE[u] + (j >>> 1) * dv * STRIDE[v];
+                    final int sample = snapshot.lightHalo()[i];
                     if (snapshot.halo()[i] != 0 || sample < 0) continue;
                     sky += sample >>> 4 & 15;
                     block += sample & 15;
@@ -390,14 +428,15 @@ public final class MeshGeneration {
         return packed;
     }
 
-    private static int cornerAo(SectionSnapshot snapshot, GreedyMesher.Quad q) {
+    private static int cornerAo(final SectionSnapshot snapshot, final GreedyMesher.Quad q) {
         final int axis = q.direction() / 2, center = outside(q);
         final int u = STRIDE[(axis + 1) % 3], v = STRIDE[(axis + 2) % 3];
         final int[] halo = snapshot.halo();
         int packed = 0;
         for (int c = 0; c < 4; c++) {
-            int du = c >= 2 ? u : -u, dv = c == 1 || c == 2 ? v : -v;
-            int shade = (halo[center + du] > 0 ? 1 : 0) + (halo[center + dv] > 0 ? 1 : 0)
+            final int du = c >= 2 ? u : -u;
+            final int dv = c == 1 || c == 2 ? v : -v;
+            final int shade = (halo[center + du] > 0 ? 1 : 0) + (halo[center + dv] > 0 ? 1 : 0)
                     + (halo[center + du + dv] > 0 ? 1 : 0);
             packed |= shade << (c * 2);
         }
@@ -447,7 +486,7 @@ public final class MeshGeneration {
     private static final class DigestWords {
         final MessageDigest digest;
         final java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(8192);
-        DigestWords(MessageDigest digest) { this.digest = digest; }
+        DigestWords(final MessageDigest digest) { this.digest = digest; }
         void flush() {
             digest.update(buffer.array(), 0, buffer.position());
             buffer.clear();
@@ -461,8 +500,11 @@ public final class MeshGeneration {
     public record SectionSnapshot(int[] halo, int[] faceProperties, short[] lightHalo, int[] biomeIds, List<MeshPayload.ModelBlock> models) {
         private static final int[] NONE = new int[0];
         private static final short[] NO_LIGHT = new short[0];
-        public static SectionSnapshot air(int[] biomes) {
-            return new SectionSnapshot(NONE, NONE, NO_LIGHT, SectionBiomes.compact(biomes), List.of());
+        public static SectionSnapshot air(final int[] biomes) {
+            return noFaces(biomes, List.of());
+        }
+        public static SectionSnapshot noFaces(final int[] biomes, final List<MeshPayload.ModelBlock> models) {
+            return new SectionSnapshot(NONE, NONE, NO_LIGHT, SectionBiomes.compact(biomes), List.copyOf(models));
         }
     }
     public record PreparedChunk(long revision, int sectionCount, List<MeshPayload> payloads, long contentHash) {

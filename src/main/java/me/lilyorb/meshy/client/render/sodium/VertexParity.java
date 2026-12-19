@@ -5,15 +5,14 @@ import java.nio.ByteOrder;
 import java.util.*;
 import me.lilyorb.meshy.client.render.sodium.SodiumMeshAudit.NativeSectionDump;
 
-/** Comparison of actual, copied Sodium compact vertex buffers, independent of any world or model. */
 public final class VertexParity {
     private VertexParity() {}
     public record Point(int x, int y, int z) {
-        int get(int i) { return i == 0 ? x : i == 1 ? y : z; }
-        public double local(int i) { return get(i) / 32768.0 - 8; }
+        int get(final int i) { return i == 0 ? x : i == 1 ? y : z; }
+        public double local(final int i) { return get(i) / 32768.0 - 8; }
     }
     public record Vertex(Point point, int color, int uv, int lightData) {
-        int channel(int i) {
+        int channel(final int i) {
             return switch (i) {
                 case 0, 1, 2, 3 -> color >>> (8*i) & 255;
                 case 4 -> uv & 32767;
@@ -32,98 +31,133 @@ public final class VertexParity {
         }
     }
     public record Triangle(int pass, int facing, Vertex a, Vertex b, Vertex c) {}
-    public static List<Triangle> decode(NativeSectionDump dump) {
-        List<Triangle> triangles = new ArrayList<>();
-        for (var pass : dump.passes()) {
-            var bytes = ByteBuffer.wrap(pass.vertices()).order(ByteOrder.nativeOrder());
-            int[] spans = pass.segments();
+    public static List<Triangle> decode(final NativeSectionDump dump) {
+        final List<Triangle> triangles = new ArrayList<>();
+        visit(dump, triangles::add);
+        return triangles;
+    }
+
+    private static void visit(final NativeSectionDump dump, final java.util.function.Consumer<Triangle> sink) {
+        final Set<Integer> passes = new HashSet<>();
+        for (final var pass : dump.passes()) {
+            if (pass.pass() < 0 || !passes.add(pass.pass()))
+                throw new IllegalArgumentException("Invalid or duplicate terrain pass " + pass.pass());
+            final var bytes = ByteBuffer.wrap(pass.vertices()).order(ByteOrder.nativeOrder());
+            final int[] spans = pass.segments();
             if (spans.length % 2 != 0 || bytes.remaining() % 80 != 0)
                 throw new IllegalArgumentException("Incomplete compact vertex data");
             for (int i = 0; i < spans.length; i += 2) {
-                int n = spans[i], facing = spans[i + 1];
+                final int n = spans[i];
+                final int facing = spans[i + 1];
                 if (n < 0 || n % 4 != 0 || n > bytes.remaining() / 20)
                     throw new IllegalArgumentException("Bad vertex segment");
                 for (int k = 0; k < n; k += 4) {
-                    Vertex a = vertex(bytes), b = vertex(bytes), c = vertex(bytes), d = vertex(bytes);
-                    triangles.add(new Triangle(pass.pass(), facing, a, b, c));
-                    triangles.add(new Triangle(pass.pass(), facing, c, d, a));
+                    final Vertex a = vertex(bytes);
+                    Vertex b = vertex(bytes);
+                    Vertex c = vertex(bytes);
+                    final Vertex d = vertex(bytes);
+                    final var first = new Triangle(pass.pass(), facing, a, b, c);
+                    final var second = new Triangle(pass.pass(), facing, c, d, a);
+                    if (Direction.normal(first).zero() || Direction.normal(second).zero())
+                        throw new IllegalArgumentException("Degenerate quad in pass " + pass.pass()
+                                + " at byte " + (bytes.position() - 80));
+                    sink.accept(first);
+                    sink.accept(second);
                 }
             }
             if (bytes.hasRemaining()) throw new IllegalArgumentException("Unaccounted vertex data");
         }
-        return triangles;
     }
 
-    static Vertex vertex(ByteBuffer data) {
-        int hi = data.getInt(), lo = data.getInt();
-        Point p = new Point(coord(hi,lo,0), coord(hi,lo,10), coord(hi,lo,20));
+    static Vertex vertex(final ByteBuffer data) {
+        final int hi = data.getInt();
+        final int lo = data.getInt();
+        if (((hi | lo) & 0xc0000000) != 0)
+            throw new IllegalArgumentException("Unsupported position bits at byte " + (data.position()-8));
+        final Point p = new Point(coord(hi,lo,0), coord(hi,lo,10), coord(hi,lo,20));
         return new Vertex(p, data.getInt(), data.getInt(), data.getInt());
     }
-    static int coord(int hi, int lo, int shift) {
+    static int coord(final int hi, final int lo, final int shift) {
         return (hi >>> shift & 1023) << 10 | (lo >>> shift & 1023);
     }
 
     private static long gcd(long a, long b) {
         a = Math.abs(a); b = Math.abs(b);
-        while (b != 0) { long r = a % b; a = b; b = r; }
+        while (b != 0) { final long r = a % b; a = b; b = r; }
         return a;
     }
 
     private record Direction(long x, long y, long z) {
-        static Direction of(long x, long y, long z) {
-            long f = gcd(gcd(x, y), z);
+        static Direction of(final long x, final long y, final long z) {
+            final long f = gcd(gcd(x, y), z);
             return f == 0 ? new Direction(0, 0, 0) : new Direction(x/f, y/f, z/f);
         }
         boolean zero() { return (x | y | z) == 0; }
-        static Direction normal(Triangle t) {
-            Point a = t.a.point, b = t.b.point, c = t.c.point;
-            long x = b.x-a.x, y = b.y-a.y, z = b.z-a.z;
-            long u = c.x-a.x, v = c.y-a.y, w = c.z-a.z;
+        static Direction normal(final Triangle t) {
+            final Point a = t.a.point;
+            Point b = t.b.point;
+            final Point c = t.c.point;
+            final long x = b.x-a.x;
+            long y = b.y-a.y;
+            final long z = b.z-a.z;
+            final long u = c.x-a.x;
+            long v = c.y-a.y;
+            final long w = c.z-a.z;
             return of(y*w-z*v, z*u-x*w, x*v-y*u);
         }
     }
 
-    // The boundary of a compact oriented surface with multiplicities uniquely fixes its
-    // coverage on a plane. Opposite edges cancel. Collinear subdivisions cancel at each
-    // shared endpoint. Opposite normals, cull segments and passes remain distinct.
+    
+    
+    
     private record Slope(long u, long v, long denominator) {
-        static Slope of(Triangle t, Direction n, int field) {
-            int axis = n.x != 0 ? 0 : n.y != 0 ? 1 : 2;
-            int u = (axis+1)%3, v = (axis+2)%3;
-            Point a = t.a.point, b = t.b.point, c = t.c.point;
-            long x = b.get(u)-a.get(u), y = b.get(v)-a.get(v);
-            long z = c.get(u)-a.get(u), w = c.get(v)-a.get(v);
-            long p = t.b.channel(field)-t.a.channel(field), q = t.c.channel(field)-t.a.channel(field);
-            long du = p*w-q*y, dv = x*q-z*p, det = x*w-y*z;
-            long factor = gcd(gcd(du,dv),det) * Long.signum(det);
+        static Slope of(final Triangle t, final Direction n, final int field) {
+            final int axis = n.x != 0 ? 0 : n.y != 0 ? 1 : 2;
+            final int u = (axis+1)%3;
+            final int v = (axis+2)%3;
+            final Point a = t.a.point;
+            Point b = t.b.point;
+            final Point c = t.c.point;
+            final long x = b.get(u)-a.get(u);
+            final long y = b.get(v)-a.get(v);
+            final long z = c.get(u)-a.get(u);
+            final long w = c.get(v)-a.get(v);
+            final long p = t.b.channel(field)-t.a.channel(field);
+            final long q = t.c.channel(field)-t.a.channel(field);
+            final long du = p*w-q*y;
+            long dv = x*q-z*p;
+            final long det = x*w-y*z;
+            final long factor = gcd(gcd(du,dv),det) * Long.signum(det);
             return new Slope(du/factor,dv/factor,det/factor);
         }
     }
     private record Edge(int pass, int facing, Direction normal, Direction line, Point endpoint,
                         Object value, Object slope) {}
-    private static void edge(Map<Edge,Integer> map, Triangle t, Direction n, Vertex a, Vertex b,
-                             int sign, int field, Object slope) {
-        long x=b.point.x-a.point.x, y=b.point.y-a.point.y, z=b.point.z-a.point.z;
-        int order = (x != 0 ? x : y != 0 ? y : z) > 0 ? 1 : -1;
-        Direction line=Direction.of(x*order,y*order,z*order);
+    private static void edge(final Map<Edge,Integer> map, final Triangle t, final Direction n, final Vertex a, final Vertex b,
+                             final int sign, final int field, final Object slope) {
+        final long x=b.point.x-a.point.x;
+        long y=b.point.y-a.point.y;
+        final long z=b.point.z-a.point.z;
+        final int order = (x != 0 ? x : y != 0 ? y : z) > 0 ? 1 : -1;
+        final Direction line=Direction.of(x*order,y*order,z*order);
         merge(map,new Edge(t.pass,t.facing,n,line,a.point,field == -2 ? a : field < 0 ? 0 : a.channel(field),slope),sign);
         merge(map,new Edge(t.pass,t.facing,n,line,b.point,field == -2 ? b : field < 0 ? 0 : b.channel(field),slope),-sign);
     }
-    private static <K> void merge(Map<K,Integer> map,K key,int delta) {
+    private static <K> void merge(final Map<K,Integer> map, final K key, final int delta) {
         map.merge(key,delta,(a,b) -> a+b == 0 ? null : a+b);
     }
-    public static boolean sameCoverage(List<Triangle> expected, List<Triangle> actual) {
+    public static boolean sameCoverage(final List<Triangle> expected, final List<Triangle> actual) {
         return sameField(expected, actual, -1);
     }
 
-    private static boolean sameField(List<Triangle> expected, List<Triangle> actual, int channel) {
-        Map<Edge,Integer> map = new HashMap<>();
-        for (int sign : new int[]{1,-1}) for (var t : sign == 1 ? expected : actual) {
-            var n=Direction.normal(t);
+    private static boolean sameField(final List<Triangle> expected, final List<Triangle> actual, final int channel) {
+        final Map<Edge,Integer> map = new HashMap<>();
+        for (final int sign : new int[]{1,-1}) for (final var t : sign == 1 ? expected : actual) {
+            final var n=Direction.normal(t);
             if (n.zero()) throw new IllegalArgumentException("Degenerate triangle");
             Object slope = null;
             if (channel == -2) {
-                List<Slope> profile = new ArrayList<>(FIELDS.length);
+                final List<Slope> profile = new ArrayList<>(FIELDS.length);
                 for (int k = 0; k < FIELDS.length; k++) profile.add(Slope.of(t,n,k));
                 slope = profile;
             } else if (channel >= 0) slope = Slope.of(t,n,channel);
@@ -137,38 +171,43 @@ public final class VertexParity {
     private static final String[] FIELDS = {"red/AO", "green/AO", "blue/AO", "alpha",
             "U", "V", "U bias", "V bias", "block light", "sky light", "material", "draw slot"};
 
-    private static boolean before(Point p, Point q) {
+    private static boolean before(final Point p, final Point q) {
         return p.x != q.x ? p.x < q.x : p.y != q.y ? p.y < q.y : p.z < q.z;
     }
 
-    private static Triangle rotate(Triangle t) {
+    private static Triangle rotate(final Triangle t) {
         if (before(t.b.point, t.a.point) && before(t.b.point, t.c.point))
             return new Triangle(t.pass, t.facing, t.b, t.c, t.a);
         if (before(t.c.point, t.a.point)) return new Triangle(t.pass, t.facing, t.c, t.a, t.b);
         return t;
     }
 
-    private static Map<Triangle,Integer> unmatched(NativeSectionDump expected, NativeSectionDump actual) {
-        Map<Triangle,Integer> remaining = new LinkedHashMap<>();
-        for (Triangle t : decode(expected)) merge(remaining, rotate(t), 1);
-        for (Triangle t : decode(actual)) merge(remaining, rotate(t), -1);
+    private static Map<Triangle,Integer> unmatched(final NativeSectionDump expected, final NativeSectionDump actual) {
+        final Map<Triangle,Integer> remaining = new LinkedHashMap<>();
+        visit(expected, t -> merge(remaining, rotate(t), 1));
+        visit(actual, t -> merge(remaining, rotate(t), -1));
         return remaining;
     }
 
-    public static List<String> differences(NativeSectionDump expected, NativeSectionDump actual) {
+    public static List<String> differences(final NativeSectionDump expected, final NativeSectionDump actual) {
         return compare(unmatched(expected,actual));
     }
 
-    private static List<String> compare(Map<Triangle,Integer> remaining) {
+    private static List<String> compare(final Map<Triangle,Integer> remaining) {
         if (remaining.isEmpty()) return List.of();
-        List<Triangle> a=new ArrayList<>(), b=new ArrayList<>();
+        final List<Triangle> a=new ArrayList<>();
+        final List<Triangle> b=new ArrayList<>();
         remaining.forEach((t,count) -> {
-            var side = count > 0 ? a : b;
+            final var side = count > 0 ? a : b;
             for (int i=0; i<Math.abs(count); i++) side.add(t);
         });
-        List<String> failures=new ArrayList<>();
+        final List<String> failures=new ArrayList<>();
         if (sameField(a,b,-2)) return List.of();
-        if (!sameCoverage(a,b)) failures.add("coverage/winding/pass/culling");
+        if (!sameCoverage(a,b)) {
+            if (sameCoverage(withoutRouting(a,true),withoutRouting(b,true))) failures.add("render pass");
+            else if (sameCoverage(withoutRouting(a,false),withoutRouting(b,false))) failures.add("culling segment");
+            else failures.add("coverage/winding/pass/culling");
+        }
         else for (int i=0;i<FIELDS.length;i++) if (!sameField(a,b,i)) failures.add(FIELDS[i]);
         if (failures.isEmpty()) failures.add("overlapping attribute association");
         return List.copyOf(failures);
@@ -177,25 +216,32 @@ public final class VertexParity {
     @FunctionalInterface public interface States { String at(int x, int y, int z); }
     public record Report(List<String> categories, String detail) {}
 
-    public static Report describe(int sx, int sy, int sz, NativeSectionDump expected,
-                                  NativeSectionDump actual, States states) {
-        Map<Triangle,Integer> residual = unmatched(expected,actual);
-        List<String> categories = compare(residual);
+    public static Report describe(final int sx, final int sy, final int sz, final NativeSectionDump expected,
+                                  final NativeSectionDump actual, final States states) {
+        final Map<Triangle,Integer> residual = unmatched(expected,actual);
+        final List<String> categories = compare(residual);
         if (categories.isEmpty()) return new Report(categories, "MATCH");
-        StringBuilder text = new StringBuilder("section=(").append(sx).append(',').append(sy)
-                .append(',').append(sz).append(") ").append(categories);
-        for (int side : new int[]{1,-1}) {
+        int expectedCount = 0, actualCount = 0;
+        for (final int count : residual.values()) {
+            if (count > 0) expectedCount += count;
+            else actualCount -= count;
+        }
+        final StringBuilder text = new StringBuilder("section=(").append(sx).append(',').append(sy)
+                .append(',').append(sz).append(") ").append(categories)
+                .append(" residual triangles before subdivision comparison: native=").append(expectedCount)
+                .append(" remote=").append(actualCount);
+        for (final int side : new int[]{1,-1}) {
             text.append(side == 1 ? "\n  expected (Sodium)" : "\n  actual (Meshy)");
             int shown = 0;
-            for (var e : residual.entrySet()) {
+            for (final var e : residual.entrySet()) {
                 if (Integer.signum(e.getValue()) != side) continue;
-                var t=e.getKey();
-                var normal=Direction.normal(t);
-                int[] cell={sx*16,sy*16,sz*16};
+                final var t=e.getKey();
+                final var normal=Direction.normal(t);
+                final int[] cell={sx*16,sy*16,sz*16};
                 for(int k=0;k<3;k++) {
-                    // Sample the cell immediately behind the centroid, one quantization step inward.
-                    long n=k==0?normal.x:k==1?normal.y:normal.z;
-                    double center=(t.a.point.local(k)+t.b.point.local(k)+t.c.point.local(k))/3;
+                    
+                    final long n=k==0?normal.x:k==1?normal.y:normal.z;
+                    final double center=(t.a.point.local(k)+t.b.point.local(k)+t.c.point.local(k))/3;
                     cell[k]+=(int)Math.floor(center-Long.signum(n)/32768.0);
                 }
                 text.append("\n    world=").append(Arrays.toString(cell)).append(" sampled state=")
@@ -206,5 +252,12 @@ public final class VertexParity {
             if (shown == 0) text.append(" no residual triangles");
         }
         return new Report(categories,text.toString());
+    }
+
+    private static List<Triangle> withoutRouting(final List<Triangle> source, final boolean pass) {
+        final List<Triangle> result = new ArrayList<>(source.size());
+        for (final Triangle t : source)
+            result.add(new Triangle(pass ? 0 : t.pass(), pass ? t.facing() : 0, t.a(), t.b(), t.c()));
+        return result;
     }
 }

@@ -3,7 +3,6 @@ package me.lilyorb.meshy.mesh;
 import java.util.function.LongConsumer;
 import net.minecraft.core.SectionPos;
 
-/** Block-resolution rendering biomes in x, z, y order; a single ID represents a uniform section. */
 public final class SectionBiomes {
     public static final int SIZE = 4096;
 

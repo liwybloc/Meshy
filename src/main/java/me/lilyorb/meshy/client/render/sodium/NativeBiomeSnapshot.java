@@ -15,7 +15,6 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.chunk.PalettedContainerRO;
 import net.minecraft.world.level.chunk.LevelChunk;
 
-/** Retains pre-packet containers: LevelChunkSection.readBiomes replaces rather than mutates them. */
 public record NativeBiomeSnapshot(List<Source> sections) {
     private static final NativeBiomeSnapshot EMPTY = new NativeBiomeSnapshot(List.of());
     public static NativeBiomeSnapshot capture(final ClientLevel level, final int x, final int z) {
@@ -59,7 +58,7 @@ public record NativeBiomeSnapshot(List<Source> sections) {
         }
         if (rebuilds.isEmpty()) return;
         final var renderer = SodiumWorldRenderer.instanceNullable();
-        if (!(renderer instanceof SodiumRendererAccess access)) return;
+        if (!(renderer instanceof final SodiumRendererAccess access)) return;
         final var manager = access.meshy$getSectionManager();
         if (manager == null) return;
         for (final long key : rebuilds) {

@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.Map;
 import me.lilyorb.meshy.network.MeshPayload;
 
-/** Exact comparison of axis-aligned integral unit faces; unsupported geometry remains explicit. */
 public final class SurfaceParity {
     private SurfaceParity() { }
     private record Face(int direction, int plane, int u, int v) { }

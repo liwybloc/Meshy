@@ -38,14 +38,15 @@ public final class MeshyClient implements ClientModInitializer {
     private static final Set<ChunkPos> CHANGED = new HashSet<>();
     private static final Set<ChunkPos> AUTHORITY_CHANGED = new HashSet<>();
     public static Set<ChunkPos> drainAuthorityChanges() {
-        var result = Set.copyOf(AUTHORITY_CHANGED);
+        if (AUTHORITY_CHANGED.isEmpty()) return Set.of();
+        final var result = Set.copyOf(AUTHORITY_CHANGED);
         AUTHORITY_CHANGED.clear();
         return result;
     }
-    public static Set<ChunkPos> drainChanges(boolean reset) {
+    public static Set<ChunkPos> drainChanges(final boolean reset) {
         if (reset) CHANGED.addAll(MESHES.keySet());
         if (CHANGED.isEmpty()) return Set.of();
-        var result = Set.copyOf(CHANGED);
+        final var result = Set.copyOf(CHANGED);
         CHANGED.clear();
         return result;
     }
@@ -58,18 +59,18 @@ public final class MeshyClient implements ClientModInitializer {
     private static final AtomicLong RETAINED_SECTIONS = new AtomicLong();
     private static long completedChunks;
     private static long rebuildBatches, rebuildRequests, staleOutputs;
-    public static void recordRebuildBatch(int count) { rebuildBatches++; rebuildRequests += count; }
+    public static void recordRebuildBatch(final int count) { rebuildBatches++; rebuildRequests += count; }
     public static void recordStaleOutput() { staleOutputs++; }
     private static long unloadedChunks;
     private static long assemblyNanos;
     public record SectionData(List<MeshPayload.Quad> quads, List<MeshPayload.ModelBlock> models,
                               FluidIndex fluids, int[] biomeIds) {
-        public SectionData(final List<MeshPayload.Quad> quads, final List<MeshPayload.ModelBlock> models, int[] biomeIds) {
+        public SectionData(final List<MeshPayload.Quad> quads, final List<MeshPayload.ModelBlock> models, final int[] biomeIds) {
             this(MeshyConfig.packedQuads() ? me.lilyorb.meshy.mesh.PackedQuads.pack(quads) : quads,
                     models, FluidIndex.build(models, id -> !Block.stateById(id).getFluidState().isEmpty()), biomeIds);
         }
-        public MeshPayload.ModelBlock fluid(int x, int y, int z) {
-            int index = fluids.descriptor(SectionBiomes.index(x, y, z));
+        public MeshPayload.ModelBlock fluid(final int x, final int y, final int z) {
+            final int index = fluids.descriptor(SectionBiomes.index(x, y, z));
             return index < 0 ? null : models.get(index);
         }
     }
@@ -89,24 +90,23 @@ public final class MeshyClient implements ClientModInitializer {
         return REVISIONS.getOrDefault(new ChunkPos(x, z), -1L);
     }
 
-    private static MeshPayload.ModelBlock fluidAt(int x, int y, int z) {
-        Map<Integer, SectionData> sections = MESHES.get(new ChunkPos(x >> 4, z >> 4));
-        SectionData data = sections == null ? null : sections.get(y >> 4);
+    private static MeshPayload.ModelBlock fluidAt(final int x, final int y, final int z) {
+        final Map<Integer, SectionData> sections = MESHES.get(new ChunkPos(x >> 4, z >> 4));
+        final SectionData data = sections == null ? null : sections.get(y >> 4);
         return data == null ? null : data.fluid(x, y, z);
     }
 
-    public static BlockState fluidBlockAt(int x, int y, int z) {
-        var model = fluidAt(x, y, z);
+    public static BlockState fluidBlockAt(final int x, final int y, final int z) {
+        final var model = fluidAt(x, y, z);
         return model == null ? null : Block.stateById(model.stateId());
     }
 
-    public static int fluidLightAt(int x, int y, int z) {
-        var model = fluidAt(x, y, z);
+    public static int fluidLightAt(final int x, final int y, final int z) {
+        final var model = fluidAt(x, y, z);
         return model == null ? -1 : model.light();
     }
 
-    /** Published section data is immutable; callers must not modify the returned IDs. */
-    public static int[] biomeIdsAt(final int sectionX, final int sectionY, final int sectionZ) {
+        public static int[] biomeIdsAt(final int sectionX, final int sectionY, final int sectionZ) {
         final Map<Integer, SectionData> sections = MESHES.get(new ChunkPos(sectionX, sectionZ));
         if (sections == null) return null;
 
@@ -122,10 +122,10 @@ public final class MeshyClient implements ClientModInitializer {
         return SectionBiomes.get(section.biomeIds(), x, y, z);
     }
 
-    public static SectionData section(int x, int y, int z) {
+    public static SectionData section(final int x, final int y, final int z) {
         return MESHES.getOrDefault(new ChunkPos(x,z), Map.of()).get(y);
     }
-    // Server sends each chunk transaction contiguously on the ordered play channel.
+    
     private static Assembly pending;
     private static final Map<ChunkPos, Long> NEED_ACK = new HashMap<>();
     private static final Map<ChunkPos, Long> REVISIONS = new HashMap<>();
@@ -142,7 +142,11 @@ public final class MeshyClient implements ClientModInitializer {
                 context.client().execute(() -> MeshParityAudit.start(payload)));
         ClientPlayNetworking.registerGlobalReceiver(MeshAuditMeshPayload.TYPE, (payload, context) ->
                 context.client().execute(() -> MeshParityAudit.receiveMesh(payload)));
-        ClientPlayConnectionEvents.DISCONNECT.register((_, _) -> { clear(); negotiated = false; });
+        ClientPlayConnectionEvents.DISCONNECT.register((_, _) -> {
+            negotiated = false;
+            clear();
+            currentLevel = null;
+        });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (currentLevel != client.level) {
                 clear();
@@ -170,7 +174,7 @@ public final class MeshyClient implements ClientModInitializer {
         ClientPlayConnectionEvents.JOIN.register((_, _, _) -> {
             if (ClientPlayNetworking.canSend(MeshCapabilitiesPayload.TYPE)) {
                 negotiated = FabricLoader.getInstance().getModContainer("sodium")
-                        .map(mod -> mod.getMetadata().getVersion().getFriendlyString().startsWith("0.9.4"))
+                        .map(mod -> me.lilyorb.meshy.mesh.RendererVersion.supported(mod.getMetadata().getVersion().getFriendlyString()))
                         .orElse(false);
                 ClientPlayNetworking.send(new MeshCapabilitiesPayload(MeshCapabilitiesPayload.PROTOCOL, negotiated));
             }
@@ -200,7 +204,7 @@ public final class MeshyClient implements ClientModInitializer {
 
     public static void flushReadyAcks() {
         if (!negotiated || !ClientPlayNetworking.canSend(MeshReadyPayload.TYPE)) return;
-        for (var it = NEED_ACK.keySet().iterator(); it.hasNext();) {
+        for (final var it = NEED_ACK.keySet().iterator(); it.hasNext();) {
             final ChunkPos pos = it.next();
             final long revision = REVISIONS.getOrDefault(pos, -1L);
             if (revision < 0) continue;
@@ -231,6 +235,7 @@ public final class MeshyClient implements ClientModInitializer {
     }
 
     private static void control(final MeshControlPayload payload) {
+        if (!negotiated) return;
         if (currentLevel != Minecraft.getInstance().level) { clear(); currentLevel = Minecraft.getInstance().level; }
         final ChunkPos pos = new ChunkPos(payload.chunkX(), payload.chunkZ());
         final long current = REVISIONS.getOrDefault(pos, -1L);
@@ -252,31 +257,39 @@ public final class MeshyClient implements ClientModInitializer {
         throw new IllegalArgumentException("Unexpected legacy mesh manifest");
     }
 
-    private static void receive(MeshBatchPayload batch) {
+    private static void receive(final MeshBatchPayload batch) {
+        if (!negotiated) return;
         if (currentLevel != Minecraft.getInstance().level) { clear(); currentLevel = Minecraft.getInstance().level; }
         if (currentLevel == null) return;
-        MeshPayload head = batch.pieces().getFirst();
-        ChunkPos pos = new ChunkPos(head.chunkX(), head.chunkZ());
-        long installed = REVISIONS.getOrDefault(pos, -1L);
+        final MeshPayload head = batch.pieces().getFirst();
+        final ChunkPos pos = new ChunkPos(head.chunkX(), head.chunkZ());
+        final long installed = REVISIONS.getOrDefault(pos, -1L);
         if (head.revision() < installed) return;
-        if (batch.offset() == 0)
-            pending = new Assembly(batch, currentLevel.getMinSectionY(), currentLevel.getMaxSectionY(), installed);
-        if (pending == null) throw new IllegalArgumentException("Missing initial mesh batch");
-        if (!pending.add(batch)) return;
-        Assembly completed = pending;
+        final Assembly completed = pending;
         pending = null;
-        Map<Integer, SectionData> next = batch.base() == -1 ? new HashMap<>() : new HashMap<>(MESHES.get(pos));
-        for (var s : completed.finish())
+        if (batch.offset() == 0 && completed != null)
+            throw new IllegalArgumentException("Interrupted mesh transaction");
+        final Assembly transaction = batch.offset() == 0
+                ? new Assembly(batch, currentLevel.getMinSectionY(), currentLevel.getMaxSectionY(), installed)
+                : completed;
+        if (transaction == null) throw new IllegalArgumentException("Missing initial mesh batch");
+        if (!transaction.add(batch)) {
+            pending = transaction;
+            return;
+        }
+        final Map<Integer, SectionData> next = batch.base() == -1
+                ? HashMap.newHashMap(batch.sections()) : new HashMap<>(MESHES.get(pos));
+        for (final var s : transaction.finish())
             next.put(s.y(), new SectionData(s.quads(), s.models(), s.biomes()));
-        var published = Map.copyOf(next);
+        final var published = Map.copyOf(next);
         MESHES.put(pos, published);
         CHANGED.add(pos);
-        REVISIONS.put(pos, completed.revision());
+        REVISIONS.put(pos, transaction.revision());
         BUILT.remove(pos);
         if (batch.needsAck()) NEED_ACK.put(pos,batch.ticket());
         else NEED_ACK.remove(pos);
         completedChunks++;
-        assemblyNanos += System.nanoTime() - completed.started();
+        assemblyNanos += System.nanoTime() - transaction.started();
         if (batch.base() == -1) currentLevel.onChunkLoaded(pos);
     }
 }

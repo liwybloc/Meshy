@@ -21,7 +21,9 @@ public record MeshControlPayload(int chunkX, int chunkZ, long revision, boolean 
                 final int x = buffer.readVarInt();
                 final int z = buffer.readVarInt();
                 final long revision = buffer.readVarLong();
-                final boolean unload = buffer.readBoolean();
+                final int flag = buffer.readUnsignedByte();
+                if (flag > 1) throw new IllegalArgumentException("Invalid unload flag");
+                final boolean unload = flag != 0;
                 final int count = buffer.readVarInt();
                 if (revision < 0 || count < 0 || count > MeshPayload.MAX_SECTIONS || unload && count != 0) {
                     throw new IllegalArgumentException("Invalid mesh control");

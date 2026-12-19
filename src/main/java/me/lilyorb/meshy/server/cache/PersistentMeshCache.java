@@ -32,18 +32,18 @@ import org.slf4j.LoggerFactory;
 public final class PersistentMeshCache {
     private static final Logger LOGGER = LoggerFactory.getLogger("Meshy cache");
     private static final int MAGIC = 0x4d455348;
-    private static final int VERSION = 12;
+    private static final int VERSION = 14;
     private static final long REGION_LIMIT = 64L * 1024 * 1024;
     private static final int MAX_BYTES = 8 * 1024 * 1024;
-    // A path always uses the same stripe, including after LRU eviction.
+    
     private static final List<Map<Path, Region>> STRIPES = new ArrayList<>();
     static {
         for (int i = 0; i < 16; i++) STRIPES.add(new LinkedHashMap<>(16, 0.75f, true) {
-            @Override protected boolean removeEldestEntry(Map.Entry<Path, Region> entry) { return size() > 8; }
+            @Override protected boolean removeEldestEntry(final Map.Entry<Path, Region> entry) { return size() > 8; }
         });
     }
 
-    private static Map<Path, Region> stripe(Path file) {
+    private static Map<Path, Region> stripe(final Path file) {
         return STRIPES.get(file.hashCode() & 15);
     }
 
@@ -59,24 +59,28 @@ public final class PersistentMeshCache {
     public static StoredChunk load(final Path file, final ChunkPos pos, final byte[] fingerprint,
                                    final long revision) {
         try {
-            if (fingerprint.length != 32) return null;
-            var index = stripe(file);
-            byte[] compressed;
+            if (fingerprint.length != 32 || revision < 0) return null;
+            final Path key = file.toAbsolutePath().normalize();
+            final var index = stripe(key);
+            final byte[] compressed;
+            final Entry loadedEntry;
             synchronized (index) {
-                compressed = index.computeIfAbsent(file, Region::new).load(pos, fingerprint);
+                final Region region = index.computeIfAbsent(key, Region::new);
+                compressed = region.load(pos, fingerprint);
+                loadedEntry = region.entries.get(pos.pack());
             }
             if (compressed == null) return null;
             try {
-                StoredChunk chunk = decode(compressed, pos, revision);
+                final StoredChunk chunk = decode(compressed, pos, revision);
                 if (chunk != null) return chunk;
-            } catch (IOException | RuntimeException invalid) {
-                // A structurally corrupt record is a cache miss.
+            } catch (final IOException | RuntimeException invalid) {
+                
             }
             synchronized (index) {
-                Region region = index.get(file);
+                final Region region = index.get(key);
                 if (region != null) {
-                    Entry entry = region.entries.get(pos.pack());
-                    if (entry != null && Arrays.equals(fingerprint, entry.fingerprint())) region.entries.remove(pos.pack());
+                    final Entry entry = region.entries.get(pos.pack());
+                    if (entry != null && entry == loadedEntry) region.entries.remove(pos.pack());
                 }
             }
             return null;
@@ -89,12 +93,16 @@ public final class PersistentMeshCache {
     public static void save(final Path file, final ChunkPos pos, final byte[] fingerprint,
                             final StoredChunk chunk) {
         try {
-            if (fingerprint.length != 32) return;
-            byte[] bytes = encode(chunk);
+            if (fingerprint.length != 32 || chunk.sectionCount() < 1
+                    || chunk.sectionCount() > MeshPayload.MAX_SECTIONS
+                    || chunk.payloads().size() < chunk.sectionCount()
+                    || chunk.payloads().size() > chunk.sectionCount() * MeshPayload.MAX_PARTS) return;
+            final byte[] bytes = encode(chunk);
             if (bytes.length > MAX_BYTES) return;
-            var index = stripe(file);
+            final Path key = file.toAbsolutePath().normalize();
+            final var index = stripe(key);
             synchronized (index) {
-                index.computeIfAbsent(file, Region::new).save(pos, fingerprint, bytes);
+                index.computeIfAbsent(key, Region::new).save(pos, fingerprint, bytes);
             }
         } catch (final IOException | RuntimeException exception) {
             LOGGER.warn("Cannot write mesh cache {}", file, exception);
@@ -102,7 +110,7 @@ public final class PersistentMeshCache {
     }
 
     public static void clear() {
-        for (var index : STRIPES) synchronized (index) { index.clear(); }
+        for (final var index : STRIPES) synchronized (index) { index.clear(); }
     }
 
     public record StoredChunk(int sectionCount, List<MeshPayload> payloads) { }
@@ -121,6 +129,10 @@ public final class PersistentMeshCache {
             final Entry entry = this.entries.get(pos.pack());
             if (entry == null || !Arrays.equals(entry.fingerprint(), fingerprint)) return null;
             try (final RandomAccessFile file = new RandomAccessFile(this.path.toFile(), "r")) {
+                if (file.length() < entry.offset() + entry.length()) {
+                    indexed = false;
+                    return null;
+                }
                 file.seek(entry.offset());
                 final byte[] bytes = new byte[entry.length()];
                 file.readFully(bytes);
@@ -133,19 +145,21 @@ public final class PersistentMeshCache {
         private void save(final ChunkPos pos, final byte[] fingerprint, final byte[] bytes) throws IOException {
             this.index();
             final Entry old = this.entries.get(pos.pack());
-            if (old != null && Arrays.equals(old.fingerprint(), fingerprint)) return;
-            Files.createDirectories(this.path.getParent());
+            if (old != null && Arrays.equals(old.fingerprint(), fingerprint)
+                    && Files.isRegularFile(path) && Files.size(path) >= validEnd) return;
+            final Path parent = path.getParent();
+            if (parent != null) Files.createDirectories(parent);
             try (final RandomAccessFile file = new RandomAccessFile(this.path.toFile(), "rw")) {
                 if (this.validEnd == 0 || this.validEnd + 48 + bytes.length > REGION_LIMIT
                         || file.length() < this.validEnd) {
-                    // Derived data only. Start a fresh region instead of growing a hot file forever.
+                    
                     this.entries.clear();
                     file.setLength(0);
                     file.writeInt(MAGIC);
                     file.writeInt(VERSION);
                     this.validEnd = 8;
                 }
-                file.setLength(this.validEnd);
+                if (file.length() != validEnd) file.setLength(validEnd);
                 file.seek(this.validEnd);
                 file.writeInt(pos.x());
                 file.writeInt(pos.z());
@@ -166,12 +180,13 @@ public final class PersistentMeshCache {
             this.entries.clear();
             if (!Files.isRegularFile(this.path)) { this.indexed = true; return; }
             try (final RandomAccessFile file = new RandomAccessFile(this.path.toFile(), "r")) {
-                if (file.length() < 8 || file.readInt() != MAGIC || file.readInt() != VERSION) {
+                final long end = Math.min(file.length(), REGION_LIMIT);
+                if (end < 8 || file.readInt() != MAGIC || file.readInt() != VERSION) {
                     this.indexed = true;
                     return;
                 }
                 this.validEnd = 8;
-                while (file.getFilePointer() + 48 <= file.length() && this.validEnd < REGION_LIMIT) {
+                while (validEnd + 48 <= end) {
                     final int x = file.readInt();
                     final int z = file.readInt();
                     final byte[] fingerprint = new byte[32];
@@ -179,11 +194,11 @@ public final class PersistentMeshCache {
                     final int length = file.readInt();
                     final int checksum = file.readInt();
                     final long offset = file.getFilePointer();
-                    if (length <= 0 || length > MAX_BYTES || offset + length > file.length()) break;
+                    if (length <= 0 || length > MAX_BYTES || offset + length > end) break;
                     file.seek(offset + length);
                     if (this.entries.size() >= 1024 && !this.entries.containsKey(ChunkPos.pack(x, z))) break;
                     this.entries.put(ChunkPos.pack(x, z), new Entry(fingerprint, offset, length, checksum));
-                    this.validEnd = file.getFilePointer();
+                    this.validEnd = offset + length;
                 }
                 this.indexed = true;
             }
@@ -193,23 +208,24 @@ public final class PersistentMeshCache {
     private static byte[] encode(final StoredChunk chunk) throws IOException {
         final ByteArrayOutputStream compressed = new ByteArrayOutputStream();
         final Deflater deflater = new Deflater(1);
-        try (DataOutputStream output = new DataOutputStream(new DeflaterOutputStream(compressed, deflater, 8192))) {
+        try (final DataOutputStream output = new DataOutputStream(new java.io.BufferedOutputStream(
+                new DeflaterOutputStream(compressed, deflater, 8192), 8192))) {
             int remaining = MAX_BYTES;
             output.writeInt(chunk.sectionCount());
             output.writeInt(chunk.payloads().size());
-            for (final MeshPayload payload : chunk.payloads()) {
-                final RegistryFriendlyByteBuf buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
-                try {
+            final RegistryFriendlyByteBuf buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+            try {
+                for (final MeshPayload payload : chunk.payloads()) {
+                    buffer.clear();
                     MeshPayload.CODEC.encode(buffer, payload);
                     remaining -= buffer.readableBytes();
                     if (remaining < 0) throw new IOException("Mesh exceeds cache budget");
-                    final byte[] bytes = new byte[buffer.readableBytes()];
-                    buffer.readBytes(bytes);
-                    output.writeInt(bytes.length);
-                    output.write(bytes);
-                } finally {
-                    buffer.release();
+                    final int length = buffer.readableBytes();
+                    output.writeInt(length);
+                    buffer.readBytes(output, length);
                 }
+            } finally {
+                buffer.release();
             }
         } finally {
             deflater.end();
@@ -219,14 +235,14 @@ public final class PersistentMeshCache {
 
     private static StoredChunk decode(final byte[] compressed, final ChunkPos pos,
                                       final long revision) throws IOException {
-        try (final DataInputStream input = new DataInputStream(new InflaterInputStream(
-                new ByteArrayInputStream(compressed)))) {
+        try (final DataInputStream input = new DataInputStream(new java.io.BufferedInputStream(new InflaterInputStream(
+                new ByteArrayInputStream(compressed)), 8192))) {
             final int sections = input.readInt();
             final int count = input.readInt();
             if (sections < 1 || sections > MeshPayload.MAX_SECTIONS || count < sections
                     || count > sections * MeshPayload.MAX_PARTS) return null;
             final List<MeshPayload> payloads = new ArrayList<>(count);
-            int total = 0, completed = 0, part = 0;
+            int total = 0, completed = 0, part = 0, area = 0, models = 0;
             long y = 0, wireRevision = -1;
             for (int index = 0; index < count; index++) {
                 final int length = input.readInt();
@@ -242,7 +258,14 @@ public final class PersistentMeshCache {
                     if (buffer.isReadable() || stored.chunkX() != pos.x() || stored.chunkZ() != pos.z()
                             || stored.revision() != wireRevision || stored.sectionY() != y
                             || stored.part() != part) return null;
-                    if (stored.last()) { completed++; y++; part = 0; }
+                    area += stored.faceArea();
+                    models += stored.models().size();
+                    if (area > 3 * 17 * 256 || models > 4096) return null;
+                    if (stored.last()) {
+                        completed++;
+                        y++;
+                        part = area = models = 0;
+                    }
                     else part++;
                     payloads.add(new MeshPayload(pos.x(), pos.z(), stored.sectionY(), revision,
                             stored.part(), stored.last(), stored.biomeIds(), stored.quads(), stored.models()));

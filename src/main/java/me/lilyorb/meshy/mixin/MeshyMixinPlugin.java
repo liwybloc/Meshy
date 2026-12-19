@@ -8,14 +8,14 @@ import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 public final class MeshyMixinPlugin implements IMixinConfigPlugin {
-    public void onLoad(String pkg) {}
+    public void onLoad(final String pkg) {}
     public String getRefMapperConfig() { return null; }
-    public boolean shouldApplyMixin(String target, String mixin) {
+    public boolean shouldApplyMixin(final String target, final String mixin) {
         return !mixin.contains(".sodium.") || FabricLoader.getInstance().getModContainer("sodium")
-                .map(m -> m.getMetadata().getVersion().getFriendlyString().startsWith("0.9.4")).orElse(false);
+                .map(m -> me.lilyorb.meshy.mesh.RendererVersion.supported(m.getMetadata().getVersion().getFriendlyString())).orElse(false);
     }
-    public void acceptTargets(Set<String> mine, Set<String> others) {}
+    public void acceptTargets(final Set<String> mine, final Set<String> others) {}
     public List<String> getMixins() { return null; }
-    public void preApply(String target, ClassNode node, String mixin, IMixinInfo info) {}
-    public void postApply(String target, ClassNode node, String mixin, IMixinInfo info) {}
+    public void preApply(final String target, final ClassNode node, final String mixin, final IMixinInfo info) {}
+    public void postApply(final String target, final ClassNode node, final String mixin, final IMixinInfo info) {}
 }

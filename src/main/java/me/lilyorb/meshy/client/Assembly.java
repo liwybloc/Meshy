@@ -3,18 +3,17 @@ package me.lilyorb.meshy.client;
 import java.util.*;
 import me.lilyorb.meshy.network.*;
 
-/** One ordered chunk transaction. Never publish intermediate section data. */
 public final class Assembly {
     private final int x, z, minY, maxY, count, total;
     private final long revision, base;
     private final long ticket;
-    private final List<MeshPayload> parts = new ArrayList<>();
+    private final List<MeshPayload> parts;
     private int complete, nextPart, area, models;
     private long nextY;
     private final long started = System.nanoTime();
 
-    public Assembly(MeshBatchPayload first, int minY, int maxY, long installed) {
-        MeshPayload p = first.pieces().getFirst();
+    public Assembly(final MeshBatchPayload first, final int minY, final int maxY, final long installed) {
+        final MeshPayload p = first.pieces().getFirst();
         x = p.chunkX();
         z = p.chunkZ();
         revision = p.revision();
@@ -25,24 +24,43 @@ public final class Assembly {
         count = first.sections();
         total = first.total();
         ticket = first.ticket();
-        long height = (long) maxY - minY + 1;
+        final long height = (long) maxY - minY + 1;
         if (first.offset() != 0 || base != -1 && base != installed || revision < installed
                 || count > height || base == -1 && count != height)
             throw new IllegalArgumentException("Missing or stale mesh base");
+        parts = new ArrayList<>(total);
     }
 
-    public boolean add(MeshBatchPayload packet) {
+    public boolean add(final MeshBatchPayload packet) {
+        final int size = parts.size(), completed = complete, part = nextPart;
+        final int oldArea = area, oldModels = models;
+        final long y = nextY;
+        try {
+            return append(packet);
+        } catch (final IllegalArgumentException failure) {
+            parts.subList(size, parts.size()).clear();
+            complete = completed;
+            nextPart = part;
+            area = oldArea;
+            models = oldModels;
+            nextY = y;
+            throw failure;
+        }
+    }
+
+    private boolean append(final MeshBatchPayload packet) {
         if (packet.offset() != parts.size() || packet.sections() != count || packet.total() != total
                 || packet.base() != base || packet.ticket() != ticket)
             throw new IllegalArgumentException("Discontinuous mesh transaction");
-        for (MeshPayload p : packet.pieces()) {
+        for (final MeshPayload p : packet.pieces()) {
             if (p.chunkX() != x || p.chunkZ() != z || p.revision() != revision
                     || p.sectionY() < minY || p.sectionY() > maxY || p.sectionY() < nextY
                     || (nextPart != 0 || base == -1) && p.sectionY() != nextY
-                    || p.part() != nextPart || (nextPart == 0) != (p.biomeIds() != null))
+                    || p.part() >= MeshPayload.MAX_PARTS || !p.last() && p.part() == MeshPayload.MAX_PARTS - 1
+                    || p.part() != nextPart || (nextPart == 0) == (p.biomeIds() == null))
                 throw new IllegalArgumentException("Discontinuous section");
             nextY = p.sectionY();
-            for (var q : p.quads()) area += q.width() * q.height();
+            area += p.faceArea();
             models += p.models().size();
             if (area > 3 * 17 * 256 || models > 4096) throw new IllegalArgumentException("Oversize section");
             parts.add(p);
@@ -52,6 +70,10 @@ public final class Assembly {
                 nextPart = area = models = 0;
             } else nextPart++;
         }
+        final int remaining = total - parts.size();
+        final int open = count - complete;
+        if (open > (long) maxY - nextY + 1 || remaining < open || remaining > open * MeshPayload.MAX_PARTS - nextPart)
+            throw new IllegalArgumentException("Unreachable section count");
         if (complete > count || (complete == count) != (parts.size() == total)
                 || parts.size() == total && nextPart != 0)
             throw new IllegalArgumentException("Inconsistent mesh manifest");
@@ -60,28 +82,39 @@ public final class Assembly {
 
     public record Section(int y, int[] biomes, List<MeshPayload.Quad> quads, List<MeshPayload.ModelBlock> models) {}
 
-    public static List<Section> merge(List<MeshPayload> ordered) {
-        List<Section> result = new ArrayList<>();
+    public static List<Section> merge(final List<MeshPayload> ordered) {
+        final List<Section> result = new ArrayList<>(Math.min(ordered.size(), MeshPayload.MAX_SECTIONS));
         for (int i = 0; i < ordered.size();) {
-            MeshPayload first = ordered.get(i++);
+            final MeshPayload first = ordered.get(i++);
             if (first.part() != 0 || first.biomeIds() == null) throw new IllegalArgumentException("Missing section head");
             if (first.last()) {
                 result.add(new Section(first.sectionY(), first.biomeIds(), first.quads(), first.models()));
                 continue;
             }
-            var quads = new ArrayList<>(first.quads());
-            var models = new ArrayList<>(first.models());
+            final int start = i - 1;
+            int faces = first.quads().size(), blocks = first.models().size();
             MeshPayload last = first;
             while (!last.last()) {
                 if (i == ordered.size()) throw new IllegalArgumentException("Missing final part");
-                MeshPayload p = ordered.get(i++);
-                if (p.sectionY() != first.sectionY() || p.part() != last.part() + 1)
+                final MeshPayload p = ordered.get(i++);
+                if (p.chunkX() != first.chunkX() || p.chunkZ() != first.chunkZ() || p.revision() != first.revision()
+                        || p.biomeIds() != null || p.part() >= MeshPayload.MAX_PARTS
+                        || p.sectionY() != first.sectionY() || p.part() != last.part() + 1)
                     throw new IllegalArgumentException("Out of order");
-                quads.addAll(p.quads());
-                models.addAll(p.models());
+                faces += p.quads().size();
+                blocks += p.models().size();
                 last = p;
             }
-            result.add(new Section(first.sectionY(), first.biomeIds(), List.copyOf(quads), List.copyOf(models)));
+            final var quads = new ArrayList<MeshPayload.Quad>(faces);
+            final var models = new ArrayList<MeshPayload.ModelBlock>(blocks);
+            for (int j = start; j < i; j++) {
+                final MeshPayload piece = ordered.get(j);
+                final var source = piece.quads();
+                for (int k = 0; k < source.size(); k++) quads.add(source.get(k));
+                for (final var model : piece.models()) models.add(model);
+            }
+            result.add(new Section(first.sectionY(), first.biomeIds(),
+                    Collections.unmodifiableList(quads), Collections.unmodifiableList(models)));
         }
         return result;
     }

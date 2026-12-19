@@ -36,7 +36,7 @@ public abstract class NativeSectionManagerMixin implements me.lilyorb.meshy.clie
     @Shadow protected abstract boolean upgradePendingUpdate(RenderSection section, int update);
 
     @Inject(method = "scheduleRebuild", at = @At("HEAD"))
-    private void meshy$invalidateBiomeGeneration(int x, int y, int z, boolean important, CallbackInfo ci) {
+    private void meshy$invalidateBiomeGeneration(final int x, final int y, final int z, final boolean important, final CallbackInfo ci) {
         if (!MeshyClient.hasMeshChunk(x, z)) return;
         final RenderSection section = getRenderSection(x, y, z);
         if (section != null) meshy$biomeGenerations.merge(section, 1L, Long::sum);
@@ -57,7 +57,7 @@ public abstract class NativeSectionManagerMixin implements me.lilyorb.meshy.clie
     }
 
     @Redirect(method = "onSectionAdded", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/chunk/LevelChunkSection;hasOnlyAir()Z"))
-    private boolean meshy$remoteNotEmpty(LevelChunkSection section, int x, int y, int z) {
+    private boolean meshy$remoteNotEmpty(final LevelChunkSection section, final int x, final int y, final int z) {
         return MeshyClient.section(x,y,z) == null && section.hasOnlyAir();
     }
 
@@ -79,22 +79,22 @@ public abstract class NativeSectionManagerMixin implements me.lilyorb.meshy.clie
     }
 
     @Inject(method = "createRebuildTask", at = @At("HEAD"), cancellable = true)
-    private void meshy$compileRemote(RenderSection section, int frame, boolean blocking, long capture,
-                                    CallbackInfoReturnable<ChunkBuilderMeshingTask> cir) {
+    private void meshy$compileRemote(final RenderSection section, final int frame, final boolean blocking, final long capture,
+                                     final CallbackInfoReturnable<ChunkBuilderMeshingTask> cir) {
         if (me.lilyorb.meshy.client.render.sodium.NativeAuditScope.active()) return;
-        var data = MeshyClient.section(section.getChunkX(), section.getChunkY(), section.getChunkZ());
+        final var data = MeshyClient.section(section.getChunkX(), section.getChunkY(), section.getChunkZ());
         if (!MeshyClient.hasMeshChunk(section.getChunkX(), section.getChunkZ())) return;
         cir.setReturnValue(meshy$createRemote(section, frame, blocking, capture,
                 MeshyClient.revision(section.getChunkX(), section.getChunkZ()), data == null ? MESHY_EMPTY : data));
     }
 
     @Override
-    public void meshy$invalidateClone(long key) { sectionCache.invalidate(key); }
+    public void meshy$invalidateClone(final long key) { sectionCache.invalidate(key); }
 
     @Override
-    public RemoteMeshTask meshy$createRemote(RenderSection section, int frame, boolean blocking, long capture,
-                                              long revision, MeshyClient.SectionData data) {
-        var task = new RemoteMeshTask(section, frame, cameraPosition, sortBehavior, blocking, capture,
+    public RemoteMeshTask meshy$createRemote(final RenderSection section, final int frame, final boolean blocking, final long capture,
+                                             final long revision, final MeshyClient.SectionData data) {
+        final var task = new RemoteMeshTask(section, frame, cameraPosition, sortBehavior, blocking, capture,
                 revision, data, data.quads().isEmpty() && data.models().isEmpty()
                         ? null : meshy$biomeContext(section),
                 meshy$biomeGenerations.getOrDefault(section, 0L));
@@ -106,11 +106,11 @@ public abstract class NativeSectionManagerMixin implements me.lilyorb.meshy.clie
     private void meshy$discardStaleRemote(final java.util.ArrayList<BuilderTaskOutput> outputs,
             final CallbackInfoReturnable<java.util.List<RenderSection>> callback) {
         outputs.removeIf(output -> {
-            if (!(output instanceof RemoteMeshTask.RemoteBuildOutput remote)) return false;
+            if (!(output instanceof final RemoteMeshTask.RemoteBuildOutput remote)) return false;
             final RenderSection section = output.section;
             if (!section.isDisposed() && getRenderSection(section.getChunkX(), section.getChunkY(),
                     section.getChunkZ()) == section) {
-                var installed = MeshyClient.section(section.getChunkX(), section.getChunkY(), section.getChunkZ());
+                final var installed = MeshyClient.section(section.getChunkX(), section.getChunkY(), section.getChunkZ());
                 if ((installed == remote.source() || installed == null && remote.source() == MESHY_EMPTY
                         && MeshyClient.hasMeshChunk(section.getChunkX(), section.getChunkZ()))
                         && meshy$biomeGenerations.getOrDefault(section, 0L) == remote.biomeGeneration()) return false;
@@ -129,7 +129,7 @@ public abstract class NativeSectionManagerMixin implements me.lilyorb.meshy.clie
                                              final ChunkBuildOutput output,
                                              final java.util.List<RenderSection> immediate,
                                              final CallbackInfoReturnable<Integer> info) {
-        if (output instanceof RemoteMeshTask.RemoteBuildOutput remote) {
+        if (output instanceof final RemoteMeshTask.RemoteBuildOutput remote) {
             MeshyClient.markBuilt(section.getChunkX(), section.getChunkY(), section.getChunkZ(),
                     MeshyClient.revision(section.getChunkX(), section.getChunkZ()));
         }

@@ -18,6 +18,7 @@ public final class StreamingMetrics {
     private static final AtomicLong DISK_MISSES = new AtomicLong();
     private static long meshSends;
     private static long lightSends;
+    private static long trackedDropLights;
     private static long fullSends;
     private static long promotions;
     private static long demotions;
@@ -31,7 +32,7 @@ public final class StreamingMetrics {
         SNAPSHOT_NANOS.addAndGet(nanos);
     }
 
-    public static void meshJob(final long nanos, final boolean diskHit) {
+    public static synchronized void meshJob(final long nanos, final boolean diskHit) {
         if (diskHit) DISK_HITS.incrementAndGet();
         else DISK_MISSES.incrementAndGet();
         MESH_JOBS.incrementAndGet();
@@ -39,18 +40,19 @@ public final class StreamingMetrics {
     }
 
     public static void fullSent() { fullSends++; }
-    public static void lightSent() { lightSends++; }
+    public static void lightSent(final boolean trackedDrop) { lightSends++; if (trackedDrop) trackedDropLights++; }
     public static void promotion() { promotions++; }
     public static void demotion() { demotions++; }
     public static void unload() { unloads++; }
 
-    public static void meshSent(ChunkPos pos) {
+    public static void meshSent(final ChunkPos pos) {
         meshSends++;
         MESH_SENDS_BY_CHUNK.merge(pos.pack(), 1, Integer::sum);
     }
 
-    public static void report(final int queuedJobs) {
-        if (meshSends == 0 && fullSends == 0 && lightSends == 0 && unloads == 0) return;
+    public static synchronized void report(final int queuedJobs) {
+        if (meshSends == 0 && fullSends == 0 && lightSends == 0 && unloads == 0
+                && MESH_JOBS.get() == 0 && SNAPSHOTS.get() == 0) return;
         final long jobs = MESH_JOBS.getAndSet(0);
         final long snapshots = SNAPSHOTS.getAndSet(0);
         final double meshMs = jobs == 0 ? 0 : MESH_NANOS.getAndSet(0) / 1_000_000.0 / jobs;
@@ -60,12 +62,12 @@ public final class StreamingMetrics {
                 .limit(3)
                 .map(entry -> ChunkPos.unpack(entry.getKey()) + "=" + entry.getValue())
                 .toList().toString();
-        LOGGER.info("60s chunks: mesh sent {}, light-only sent {}, full sent {}, promotions {}, demotions {}, unloads {}, queued {}; "
-                        + "snapshot avg {} ms, mesh/cache avg {} ms, disk hits {}, misses {}, busiest {}",
-                meshSends, lightSends, fullSends, promotions, demotions, unloads, queuedJobs,
-                String.format("%.2f", snapshotMs), String.format("%.2f", meshMs),
+        LOGGER.info("60s chunks: mesh sent {}, light-only sent {} (tracked drops {}), full sent {}, promotions {}, demotions {}, unloads {}, queued {}; "
+                        + "snapshots {} avg {} ms, mesh jobs {} avg {} ms, disk hits {}, misses {}, busiest {}",
+                meshSends, lightSends, trackedDropLights, fullSends, promotions, demotions, unloads, queuedJobs,
+                snapshots, String.format("%.2f", snapshotMs), jobs, String.format("%.2f", meshMs),
                 DISK_HITS.getAndSet(0), DISK_MISSES.getAndSet(0), frequent);
-        meshSends = lightSends = fullSends = promotions = demotions = unloads = 0;
+        meshSends = lightSends = trackedDropLights = fullSends = promotions = demotions = unloads = 0;
         MESH_SENDS_BY_CHUNK.clear();
     }
 }
