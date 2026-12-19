@@ -9,6 +9,8 @@ import net.minecraft.world.level.chunk.LevelChunk;
 
 public final class AuditScene {
     private AuditScene() {}
+
+    // evil bit hack
     public static long sample(final Level level, final int cx, final int cz) {
         long h = 0xcbf29ce484222325L;
         final var registry = level.registryAccess().lookupOrThrow(Registries.BIOME);
