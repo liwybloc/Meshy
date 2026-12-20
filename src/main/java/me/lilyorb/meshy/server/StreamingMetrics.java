@@ -47,7 +47,8 @@ public final class StreamingMetrics {
 
     public static void meshSent(final ChunkPos pos) {
         meshSends++;
-        MESH_SENDS_BY_CHUNK.merge(pos.pack(), 1, Integer::sum);
+        if (LOGGER.isDebugEnabled() && (MESH_SENDS_BY_CHUNK.size() < 4096 || MESH_SENDS_BY_CHUNK.containsKey(pos.pack())))
+            MESH_SENDS_BY_CHUNK.merge(pos.pack(), 1, Integer::sum);
     }
 
     public static synchronized void report(final int queuedJobs) {
@@ -57,13 +58,20 @@ public final class StreamingMetrics {
         final long snapshots = SNAPSHOTS.getAndSet(0);
         final double meshMs = jobs == 0 ? 0 : MESH_NANOS.getAndSet(0) / 1_000_000.0 / jobs;
         final double snapshotMs = snapshots == 0 ? 0 : SNAPSHOT_NANOS.getAndSet(0) / 1_000_000.0 / snapshots;
+        if (!LOGGER.isDebugEnabled()) {
+            MESH_SENDS_BY_CHUNK.clear();
+            DISK_HITS.set(0);
+            DISK_MISSES.set(0);
+            meshSends = lightSends = trackedDropLights = fullSends = promotions = demotions = unloads = 0;
+            return;
+        }
         final String frequent = MESH_SENDS_BY_CHUNK.entrySet().stream()
                 .sorted((left, right) -> Integer.compare(right.getValue(), left.getValue()))
                 .limit(3)
                 .map(entry -> ChunkPos.unpack(entry.getKey()) + "=" + entry.getValue())
                 .toList().toString();
-        LOGGER.info("60s chunks: mesh sent {}, light-only sent {} (tracked drops {}), full sent {}, promotions {}, demotions {}, unloads {}, queued {}; "
-                        + "snapshots {} avg {} ms, mesh jobs {} avg {} ms, disk hits {}, misses {}, busiest {}",
+        LOGGER.debug("60s chunks: mesh sent {}, light-only sent {} (tracked drops {}), full sent {}, promotions {}, demotions {}, unloads {}, queued {}; "
+                        + "snapshots {} avg {} ms, mesh jobs {} avg {} ms, disk hits {}, misses {}, busiest in sample {}",
                 meshSends, lightSends, trackedDropLights, fullSends, promotions, demotions, unloads, queuedJobs,
                 snapshots, String.format("%.2f", snapshotMs), jobs, String.format("%.2f", meshMs),
                 DISK_HITS.getAndSet(0), DISK_MISSES.getAndSet(0), frequent);

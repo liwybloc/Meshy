@@ -94,7 +94,7 @@ public final class Meshy implements ModInitializer {
                             || !payload.rendererAvailable()) return;
                     final ServerPlayer player = context.player();
                     if (CAPABLE.putIfAbsent(player, true) != null) return;
-                    LOGGER.info("Enabled Meshy protocol {} for {}", MeshCapabilitiesPayload.PROTOCOL,
+                    LOGGER.debug("Enabled Meshy protocol {} for {}", MeshCapabilitiesPayload.PROTOCOL,
                             player.getName().getString());
                     final Map<Long, SentChunk> chunks = SENT.computeIfAbsent(player, ignored -> new HashMap<>());
                     player.getChunkTrackingView().forEach(pos -> {
@@ -179,7 +179,7 @@ public final class Meshy implements ModInitializer {
             if (previous != null && previous.level() == level) sendUnload(player, pos, previous);
             if (nearby && previous != null && previous.representation() == Representation.FULL
                     && previous.ticket() == 0 && previous.level() == level) {
-                LOGGER.info("Vanilla resent nearby chunk {} to {} while Meshy tracking still marked it FULL",
+                LOGGER.debug("Vanilla resent nearby chunk {} to {} while Meshy tracking still marked it FULL",
                         pos, player.getName().getString());
             }
             return false;
@@ -280,10 +280,15 @@ public final class Meshy implements ModInitializer {
             final Map<Long, SentChunk> chunks = SENT.get(player);
             if (chunks == null) continue;
             final ServerLevel level = player.level();
+            final var view = player.getChunkTrackingView();
+            final ChunkPos center = player.chunkPosition();
+            final double localX = player.getX() - center.x() * 16.0;
+            final double localZ = player.getZ() - center.z() * 16.0;
+            final WorldMeshes world = WORLDS.computeIfAbsent(level, ignored -> new WorldMeshes());
             final Iterator<Map.Entry<Long, SentChunk>> iterator = chunks.entrySet().iterator();
             while (iterator.hasNext()) {
                 final Map.Entry<Long, SentChunk> entry = iterator.next();
-                final ChunkPos pos = ChunkPos.unpack(entry.getKey());
+                final Long key = entry.getKey();
                 final SentChunk current = entry.getValue();
                 if (current.level() != level) {
                     final var ready = READY.get(player);
@@ -291,15 +296,21 @@ public final class Meshy implements ModInitializer {
                     iterator.remove();
                     continue;
                 }
-                if (!player.getChunkTrackingView().contains(pos)) {
-                    sendUnload(player, pos, current);
+                final int x = ChunkPos.getX(key), z = ChunkPos.getZ(key);
+                if (!view.contains(x, z)) {
+                    sendUnload(player, ChunkPos.unpack(key), current);
                     final Map<Long, Long> ready = READY.get(player);
-                    if (ready != null) ready.remove(pos.pack());
+                    if (ready != null) ready.remove(key);
                     iterator.remove();
                     continue;
                 }
-                if (near(player, pos)) {
-                    if (current.representation() == Representation.FULL && current.ticket() == 0) continue;
+                final boolean nearby = me.lilyorb.meshy.server.NearRange.full(
+                        x - center.x(), z - center.z(), localX, localZ);
+                if (nearby && current.representation() == Representation.FULL && current.ticket() == 0) continue;
+                if (!nearby && current.representation() == Representation.MESH
+                        && current.revision() == world.revisions.currentTracked(key)) continue;
+                final ChunkPos pos = ChunkPos.unpack(key);
+                if (nearby) {
                     final MeshControlPayload mcp = new MeshControlPayload(
                             pos.x(), pos.z(), current.revision(), true, 0);
                     if (current.representation() == Representation.MESH) {
@@ -319,9 +330,6 @@ public final class Meshy implements ModInitializer {
                     }
                     continue;
                 }
-                final WorldMeshes world = WORLDS.computeIfAbsent(level, ignored -> new WorldMeshes());
-                if (current.representation() == Representation.MESH
-                        && current.revision() == world.revision(pos.pack())) continue;
                 final boolean waiting = current.ticket() != 0;
                 if (waiting) {
                     final Map<Long, Long> ready = READY.get(player);
@@ -420,12 +428,13 @@ public final class Meshy implements ModInitializer {
         final Path cacheFile = MeshyConfig.enabled("persistent_cache")
                 ? PersistentMeshCache.fileFor(level, pos) : null;
         final int minSectionY = chunk.getMinSectionY();
+        final boolean surfaces = MeshyConfig.enabled("surface_encoding");
         try {
             final CompletableFuture<PreparedChunk> future = QueuedMeshJob.submit(executor,
                     () -> {
                         final long jobStart = System.nanoTime();
                         if (cacheFile == null) {
-                            final var generated = MeshGeneration.mesh(pos, minSectionY, revision, snapshot).compact();
+                            final var generated = MeshGeneration.mesh(pos, minSectionY, revision, snapshot).compact(surfaces ? snapshot : null);
                             StreamingMetrics.meshJob(System.nanoTime() - jobStart, false);
                             return generated;
                         }
@@ -434,14 +443,14 @@ public final class Meshy implements ModInitializer {
                                 cacheFile, pos, fingerprint, revision);
                         if (stored != null && stored.sectionCount() == snapshot.length
                                 && stored.payloads().getFirst().sectionY() == minSectionY) {
-                            final var loaded = new PreparedChunk(revision, stored.sectionCount(), stored.payloads()).compact();
+                            final var loaded = new PreparedChunk(revision, stored.sectionCount(), stored.payloads()).compact(surfaces ? snapshot : null);
                             StreamingMetrics.meshJob(System.nanoTime() - jobStart, true);
                             return loaded;
                         }
                         final PreparedChunk prepared = MeshGeneration.mesh(pos, minSectionY, revision, snapshot);
                         PersistentMeshCache.save(cacheFile, pos, fingerprint,
                                 new PersistentMeshCache.StoredChunk(prepared.sectionCount(), prepared.payloads()));
-                        final var compact = prepared.compact();
+                        final var compact = prepared.compact(surfaces ? snapshot : null);
                         StreamingMetrics.meshJob(System.nanoTime() - jobStart, false);
                         return compact;
                     });

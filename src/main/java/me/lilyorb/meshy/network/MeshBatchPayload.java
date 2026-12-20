@@ -1,6 +1,7 @@
 package me.lilyorb.meshy.network;
 
 import me.lilyorb.meshy.mesh.PackedBiomes;
+import me.lilyorb.meshy.server.MeshGeneration;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -58,7 +59,20 @@ public record MeshBatchPayload(long base, int sections, int offset, int total, l
         final List<MeshBatchPayload> result = new ArrayList<>();
         for (int start = 0; start < parts.size();) {
             int end = start, size = 32;
-            while (end < parts.size() && (size += bound(parts.get(end))) <= LIMIT) end++;
+            while (end < parts.size()) {
+                final MeshPayload current = parts.get(end);
+                int next = end+1, bytes = bound(current);
+                if (current.seed() != null) {
+                    while (next < parts.size() && !parts.get(next-1).last()) bytes += bound(parts.get(next++));
+                    if (bytes > LIMIT-32) {
+                        next = end+1;
+                        bytes = bound(current);
+                    }
+                }
+                if (bytes > LIMIT-size) break;
+                size += bytes;
+                end = next;
+            }
             if (end == start) throw new IllegalArgumentException("Part exceeds packet budget");
             final MeshPayload head = parts.get(start);
             if (head.chunkX() != first.chunkX() || head.chunkZ() != first.chunkZ() || head.revision() != first.revision())
@@ -83,17 +97,50 @@ public record MeshBatchPayload(long base, int sections, int offset, int total, l
         b.writeVarLong(first.revision());
         int expectedY = 0;
         MeshPayload previous = null;
-        for (final MeshPayload piece : pieces) {
+        for (int i = 0; i < pieces.size(); i++) {
+            final MeshPayload piece = pieces.get(i);
             piece.checkHeader();
             final int deltaY = piece.sectionY() - expectedY;
             b.writeVarInt(deltaY << 1 ^ deltaY >> 31);
             expectedY = piece.sectionY() + (piece.last() ? 1 : 0);
             final boolean inherit = piece.part() == 0 && previous != null && previous.sameBiomes(piece);
             final boolean empty = inherit && piece.last() && piece.quads().isEmpty() && piece.models().isEmpty();
+            final int span = surfaceSpan(i);
+            if (span > 0) {
+                b.writeByte(32 | (inherit ? 8 : 0));
+                b.writeVarInt((span-1) * MeshPayload.MAX_QUADS + pieces.get(i+span-1).quads().size());
+                final MeshPayload attributes = new MeshPayload(piece.chunkX(), piece.chunkZ(), piece.sectionY(),
+                        piece.revision(), 0, true, null, List.of(), piece.models(), piece.field());
+                attributes.writeBody(b, inherit);
+                piece.seed().write(b);
+                piece.seed().writeLight(b);
+                previous = piece;
+                expectedY = piece.sectionY() + 1;
+                i += span - 1;
+                continue;
+            }
             b.writeByte(piece.part() | (piece.last() ? 4 : 0) | (inherit ? 8 : 0) | (empty ? 16 : 0));
             if (!empty) piece.writeBody(b, inherit);
             if (piece.part() == 0) previous = piece;
         }
+    }
+
+    public int surfaceSections() {
+        int count = 0;
+        for (int i = 0; i < pieces.size(); i++) if (surfaceSpan(i) > 0) count++;
+        return count;
+    }
+
+    private int surfaceSpan(final int index) {
+        final MeshPayload head = pieces.get(index);
+        if (head.seed() == null || head.part() != 0) return 0;
+        for (int i = index; i < pieces.size(); i++) {
+            final MeshPayload p = pieces.get(i);
+            if (p.sectionY() != head.sectionY() || p.part() != i - index
+                    || i > index && !p.models().isEmpty()) return 0;
+            if (p.last()) return i - index + 1;
+        }
+        return 0;
     }
 
     private static MeshBatchPayload read(final RegistryFriendlyByteBuf b) {
@@ -123,6 +170,31 @@ public record MeshBatchPayload(long base, int sections, int offset, int total, l
             final boolean last = (flags & 4) != 0;
             expectedY = y + (last ? 1 : 0);
             final boolean inherit = (flags & 8) != 0;
+            if (flags == 32 || flags == 40) {
+                if (!b.isReadable() || inherit && previous == null)
+                    throw new IllegalArgumentException("Missing surface header");
+                final int faces = b.readVarInt();
+                final int span = (faces + MeshPayload.MAX_QUADS - 1) / MeshPayload.MAX_QUADS;
+                if (faces < SurfaceSeed.MIN_FACES || faces > 3 * 17 * 256 || span > count-i || budget < faces * 20)
+                    throw new IllegalArgumentException("Invalid surface span");
+                final var attributes = MeshPayload.readBody(b,x,z,y,revision,0,true,inherit ? previous : null);
+                if (!attributes.quads().isEmpty()) throw new IllegalArgumentException("Duplicate geometry");
+                previous = attributes.packed();
+                final var snapshot = SurfaceSeed.read(b, previous.unpack());
+                final var restored = MeshGeneration.restoreFaces(snapshot, faces);
+                for (int k = 0; k < span; k++) {
+                    final int from = k * MeshPayload.MAX_QUADS;
+                    final var output = new MeshPayload(x,z,y,revision,k,k+1 == span,null,
+                            restored.subList(from, Math.min(from + MeshPayload.MAX_QUADS,faces)),
+                            k == 0 ? attributes.models() : List.of(),k == 0 ? previous : null);
+                    budget -= bound(output);
+                    pieces.add(output);
+                }
+                if (budget < 0 || b.readerIndex() - before > LIMIT) throw new IllegalArgumentException("Oversize surface");
+                expectedY = y+1;
+                i += span-1;
+                continue;
+            }
             if (flags > 15 && flags != 28 || inherit && (previous == null || part != 0) || !last && part == MeshPayload.MAX_PARTS - 1)
                 throw new IllegalArgumentException("Invalid batch flags");
             if (flags == 28) pieces.add(new MeshPayload(x, z, y, revision, 0, true, null, List.of(), List.of(), previous));

@@ -8,7 +8,7 @@ import org.jspecify.annotations.NonNull;
 
 public record MeshAuditMeshPayload(long nonce, MeshPayload mesh) implements CustomPacketPayload {
     public static final Type<MeshAuditMeshPayload> TYPE =
-            new Type<>(Identifier.fromNamespaceAndPath("meshy", "parity_mesh_v18"));
+            new Type<>(Identifier.fromNamespaceAndPath("meshy", "parity_mesh_v20"));
     public static final StreamCodec<RegistryFriendlyByteBuf, MeshAuditMeshPayload> CODEC = StreamCodec.of(
             (buffer, payload) -> {
                 buffer.writeVarLong(payload.nonce());

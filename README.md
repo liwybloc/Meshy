@@ -7,7 +7,7 @@ Meshy is a Minecraft optimization mod designed to reduce network bandwidth, clie
 Instead of sending complete chunk data for every visible chunk, Meshy streams two different representations:
 
 - **Nearby chunks:** Full chunk data for collision, interaction, and normal gameplay.
-- **Distant chunks:** Server-generated meshes containing the information necessary for rendering terrain.
+- **Distant chunks** use server-generated geometry or a compact description of exposed solids from which the client rebuilds the same geometry.
 
 Chunks dynamically transition between these representations as the player moves, preserving normal gameplay while reducing unnecessary data transmission and client-side processing.
 

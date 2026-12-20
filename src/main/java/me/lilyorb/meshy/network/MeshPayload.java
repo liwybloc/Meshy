@@ -1,5 +1,6 @@
 package me.lilyorb.meshy.network;
 
+import me.lilyorb.meshy.mesh.OcclusionCode;
 import me.lilyorb.meshy.mesh.SectionBiomes;
 import me.lilyorb.meshy.mesh.PackedBiomes;
 import java.util.*;
@@ -14,7 +15,7 @@ import net.minecraft.resources.Identifier;
 import org.jspecify.annotations.NonNull;
 
 public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, int part, boolean last, int[] biomeIds,
-                          List<Quad> quads, List<ModelBlock> models, PackedBiomes packed) implements CustomPacketPayload {
+                          List<Quad> quads, List<ModelBlock> models, PackedBiomes packed, SurfaceSeed seed) implements CustomPacketPayload {
     public static final Type<MeshPayload> TYPE = new Type<>(Identifier.fromNamespaceAndPath("meshy", "chunk_mesh"));
     public static final StreamCodec<RegistryFriendlyByteBuf, MeshPayload> CODEC =
             StreamCodec.of((buffer, payload) -> payload.write(buffer), MeshPayload::read);
@@ -27,6 +28,11 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
     public MeshPayload(final int chunkX, final int chunkZ, final int sectionY, final long revision, final int part,
                        final boolean last, final int[] biomeIds, final List<Quad> quads, final List<ModelBlock> models) {
         this(chunkX, chunkZ, sectionY, revision, part, last, biomeIds, quads, models, null);
+    }
+
+    public MeshPayload(final int x, final int z, final int y, final long revision, final int part, final boolean last,
+                       final int[] ids, final List<Quad> faces, final List<ModelBlock> models, final PackedBiomes field) {
+        this(x,z,y,revision,part,last,ids,faces,models,field,null);
     }
 
     public MeshPayload {
@@ -152,13 +158,14 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
             final int light = buffer.getUnsignedByte(base + modelCount * 2 + i);
             final int flags = buffer.getUnsignedByte(base + modelCount * 3 + i);
             final int state = paletteSize == 1 ? 0 : bits == 0 ? buffer.readVarInt() : readPacked(buffer, modelStart, bits, i);
-            if (state < 0 || state >= paletteSize || (flags & 128) != 0)
+            if (state < 0 || state >= paletteSize || (flags & 192) == 128)
                 throw new IllegalArgumentException("Invalid model descriptor");
             final int biome = modelBiome < 0 ? buffer.readVarInt() : modelBiome;
             final int faces = flags & 63;
             final int heights = faces == 0 ? 0 : buffer.readInt();
-            final long ao = (flags & 64) == 0 ? 0 : (long) buffer.readUnsignedShort() << 32
-                    | Integer.toUnsignedLong(buffer.readInt());
+            final long ao = (flags & 64) == 0 ? 0 : (flags & 128) != 0
+                    ? OcclusionCode.unpack(buffer.readUnsignedByte() << 16 | buffer.readUnsignedShort())
+                    : (long) buffer.readUnsignedShort() << 32 | Integer.toUnsignedLong(buffer.readInt());
             final ModelBlock model = new ModelBlock(position, palette[state], light, biome, faces,
                     heights, ao, faces == 0 ? light : buffer.readUnsignedByte());
             validate(model);
@@ -271,13 +278,28 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
         }
         for (final ModelBlock m : models) buffer.writeByte(m.position() >>> 8);
         for (final ModelBlock m : models) buffer.writeByte(m.light());
-        for (final ModelBlock m : models) buffer.writeByte(m.fluidFaces() | (m.faceAo() == 0 ? 0 : 64));
+        int[] masks = null;
+        int modelIndex = 0;
+        for (final ModelBlock m : models) {
+            final int mask = m.faceAo() == 0 ? 0 : OcclusionCode.pack(m.faceAo());
+            if (mask != 0) {
+                if (masks == null) masks = new int[models.size()];
+                masks[modelIndex] = mask;
+            }
+            modelIndex++;
+            buffer.writeByte(m.fluidFaces() | (mask == 0 ? 0 : mask < 0 ? 64 : 192));
+        }
+        modelIndex = 0;
         if (bits != 0) writePacked(buffer, models, palette, bits, ModelBlock::stateId);
         for (final ModelBlock m : models) {
             if (bits == 0 && stateCount != 1) buffer.writeVarInt(palette.get(m.stateId()));
             if (modelBiome < 0) buffer.writeVarInt(m.biomeId());
             if (m.fluidFaces() != 0) buffer.writeInt(m.fluidHeights());
-            if (m.faceAo() != 0) {
+            final int mask = masks == null ? 0 : masks[modelIndex++];
+            if (mask > 0) {
+                buffer.writeByte(mask >>> 16);
+                buffer.writeShort(mask);
+            } else if (mask < 0) {
                 buffer.writeShort((int) (m.faceAo() >>> 32));
                 buffer.writeInt((int) m.faceAo());
             }

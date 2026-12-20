@@ -130,7 +130,7 @@ public final class Assembly {
             }
             final MeshPayload.Quad[] quads = new MeshPayload.Quad[faces];
             int offset = 0;
-            final List<MeshPayload.ModelBlock> models = blocks == 0 ? new ArrayList<>() : new ArrayList<>(blocks);
+            final List<MeshPayload.ModelBlock> models = blocks == 0 ? List.of() : new ArrayList<>(blocks);
             for (int j = start; j < i; j++) {
                 final MeshPayload piece = ordered.get(j);
                 offset = piece.copyFaces(quads, offset);
@@ -139,7 +139,8 @@ public final class Assembly {
                 }
             }
             result.add(new Section(first.sectionY(), first.field(),
-                    List.of(quads), blocks == 0 ? models : Collections.unmodifiableList(models)));
+                    Collections.unmodifiableList(Arrays.asList(quads)),
+                    blocks == 0 ? models : Collections.unmodifiableList(models)));
         }
         return result;
     }

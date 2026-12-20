@@ -32,7 +32,7 @@ import org.slf4j.LoggerFactory;
 public final class PersistentMeshCache {
     private static final Logger LOGGER = LoggerFactory.getLogger("Meshy cache");
     private static final int MAGIC = 0x4d455348;
-    private static final int VERSION = 15;
+    private static final int VERSION = 16;
     private static final long REGION_LIMIT = 64L * 1024 * 1024;
     private static final int MAX_BYTES = 8 * 1024 * 1024;
     

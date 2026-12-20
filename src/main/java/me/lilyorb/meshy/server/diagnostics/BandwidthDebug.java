@@ -150,6 +150,8 @@ public final class BandwidthDebug {
                     chunk, level.getLightEngine(), null, null));
             debug.total.mesh(mesh, batches.size(), light, baseline);
             debug.window.mesh(mesh, batches.size(), light, baseline);
+            debug.total.geometry(batches, mesh, light, baseline);
+            debug.window.geometry(batches, mesh, light, baseline);
         });
     }
 

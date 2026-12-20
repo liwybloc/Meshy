@@ -292,12 +292,7 @@ public final class MeshGeneration {
             }
             final List<MeshPayload.ModelBlock> models = snapshot.models();
             sectionCount++;
-            final List<MeshPayload.Quad> quads = new ArrayList<>();
-            if (snapshot.halo().length != 0) {
-                GreedyMesher.emit(snapshot.halo(),
-                        snapshot::property,
-                        quad -> appendLitQuads(snapshot, quad, quads, scratch));
-            }
+            final List<MeshPayload.Quad> quads = faces(snapshot, scratch, 0);
             if (quads.size() <= MeshPayload.MAX_QUADS && models.size() <= MeshPayload.MAX_QUADS) {
                 payloads.add(new MeshPayload(pos.x(), pos.z(), minSectionY + sectionIndex, revision,
                         0, true, snapshot.biomeIds(), List.copyOf(quads), List.copyOf(models)));
@@ -317,6 +312,23 @@ public final class MeshGeneration {
             }
         }
         return new PreparedChunk(revision, sectionCount, List.copyOf(payloads));
+    }
+
+    public static List<MeshPayload.Quad> restoreFaces(final SectionSnapshot snapshot, final int expected) {
+        if (expected < 1 || expected > 3 * 17 * 256) throw new IllegalArgumentException("Invalid face budget");
+        final var quads = faces(snapshot, new LightingScratch(), expected);
+        if (quads.size() != expected) throw new IllegalArgumentException("Surface face count mismatch");
+        return java.util.Collections.unmodifiableList(quads);
+    }
+
+    private static List<MeshPayload.Quad> faces(final SectionSnapshot snapshot, final LightingScratch scratch,
+                                                final int expected) {
+        final List<MeshPayload.Quad> output = expected == 0 ? new ArrayList<>() : new ArrayList<>(expected);
+        if (snapshot.halo().length != 0) GreedyMesher.emit(snapshot.halo(), snapshot::property, quad -> {
+            if (expected != 0 && output.size() >= expected) throw new IllegalArgumentException("Surface exceeds budget");
+            appendLitQuads(snapshot, quad, output, scratch);
+        });
+        return output;
     }
 
     private static final class LightingScratch {
@@ -341,7 +353,7 @@ public final class MeshGeneration {
         if (width == 1 && height == 1) {
             output.add(new MeshPayload.Quad(quad.material(), quad.direction(), quad.x(), quad.y(), quad.z(),
                     1, 1, quad.property() & 255, quad.property() >>> 8,
-                    cornerLights(snapshot, quad), cornerAo(snapshot, quad)));
+                    cornerLights(snapshot, quad, 0, 0), cornerAo(snapshot, quad, 0, 0)));
             return;
         }
         scratch.prepare(width * height);
@@ -350,9 +362,8 @@ public final class MeshGeneration {
         final boolean[] used = scratch.used;
         for (int row = 0; row < height; row++) for (int col = 0; col < width; col++) {
             final int i = row * width + col;
-            final GreedyMesher.Quad cell = subQuad(quad, col, row, 1, 1);
-            lights[i] = cornerLights(snapshot, cell);
-            ao[i] = cornerAo(snapshot, cell);
+            lights[i] = cornerLights(snapshot, quad, col, row);
+            ao[i] = cornerAo(snapshot, quad, col, row);
         }
         for (int row = 0; row < height; row++) for (int col = 0; col < width; col++) {
             final int i = row * width + col;
@@ -370,9 +381,12 @@ public final class MeshGeneration {
                     h++;
                 }
             }
-            final GreedyMesher.Quad part = subQuad(quad, col, row, w, h);
-            output.add(new MeshPayload.Quad(part.material(), part.direction(), part.x(), part.y(),
-                    part.z(), w, h, part.property() & 255, part.property() >>> 8, lights[i], ao[i]));
+            final int axis = quad.direction() / 2;
+            final int x = quad.x() + (axis == 0 ? 0 : axis == 1 ? row : col);
+            final int y = quad.y() + (axis == 1 ? 0 : axis == 2 ? row : col);
+            final int z = quad.z() + (axis == 2 ? 0 : axis == 0 ? row : col);
+            output.add(new MeshPayload.Quad(quad.material(), quad.direction(), x, y, z,
+                    w, h, quad.property() & 255, quad.property() >>> 8, lights[i], ao[i]));
             for (int dy = 0; dy < h; dy++) for (int dx = 0; dx < w; dx++) {
                 used[(row + dy) * width + col + dx] = true;
             }
@@ -382,15 +396,6 @@ public final class MeshGeneration {
     private static boolean sameLighting(final int a, final int b, final int[] lights,
                                         final int[] ao, final boolean[] used) {
         return !used[b] && lights[a] == lights[b] && ao[a] == ao[b];
-    }
-
-    private static GreedyMesher.Quad subQuad(final GreedyMesher.Quad quad, final int col,
-                                             final int row, final int width, final int height) {
-        final int axis = quad.direction() / 2;
-        final int x = quad.x() + (axis == 0 ? 0 : axis == 1 ? row : col);
-        final int y = quad.y() + (axis == 1 ? 0 : axis == 2 ? row : col);
-        final int z = quad.z() + (axis == 2 ? 0 : axis == 0 ? row : col);
-        return new GreedyMesher.Quad(quad.material(), quad.direction(), x, y, z, width, height, quad.property());
     }
 
     private static final int[] STRIDE = {1, GreedyMesher.EXTENT * GreedyMesher.EXTENT, GreedyMesher.EXTENT};
@@ -405,15 +410,16 @@ public final class MeshGeneration {
     }
 
     
-    private static int cornerLights(final SectionSnapshot snapshot, final GreedyMesher.Quad q) {
+    private static int cornerLights(final SectionSnapshot snapshot, final GreedyMesher.Quad q,
+                                    final int col, final int row) {
         final int axis = q.direction() / 2, u = (axis + 1) % 3, v = (axis + 2) % 3;
-        final int center = outside(q), face = q.property() & 255;
+        final int center = outside(q) + col * STRIDE[u] + row * STRIDE[v], face = q.property() & 255;
         int packed = 0;
         for (int c = 0; c < 4; c++) {
             final int du = c >= 2 ? 1 : -1;
             final int dv = c == 1 || c == 2 ? 1 : -1;
             int light = face;
-            if ((coord(q, u) + du & ~15) == 0 && (coord(q, v) + dv & ~15) == 0) {
+            if ((coord(q, u) + col + du & ~15) == 0 && (coord(q, v) + row + dv & ~15) == 0) {
                 int sky = 0, block = 0, count = 0;
                 for (int j = 0; j < 4; j++) {
                     final int i = center + (j & 1) * du * STRIDE[u] + (j >>> 1) * dv * STRIDE[v];
@@ -433,9 +439,11 @@ public final class MeshGeneration {
         return packed;
     }
 
-    private static int cornerAo(final SectionSnapshot snapshot, final GreedyMesher.Quad q) {
-        final int axis = q.direction() / 2, center = outside(q);
+    private static int cornerAo(final SectionSnapshot snapshot, final GreedyMesher.Quad q,
+                                final int col, final int row) {
+        final int axis = q.direction() / 2;
         final int u = STRIDE[(axis + 1) % 3], v = STRIDE[(axis + 2) % 3];
+        final int center = outside(q) + col * u + row * v;
         final int[] halo = snapshot.halo();
         int packed = 0;
         for (int c = 0; c < 4; c++) {
@@ -529,7 +537,7 @@ public final class MeshGeneration {
             final int stride = STRIDE[direction >> 1];
             final int outside = GreedyMesher.index(x, y, z) + ((direction & 1) == 0 ? -stride : stride);
             final int light = lightHalo[outside];
-            return SectionBiomes.get(biomeIds, x, y, z) << 8 | (light >= 0 ? light : fallback[cell] & 255);
+            return SectionBiomes.get(biomeIds, x, y, z) << 8 | (light >= 0 ? light : fallback == null ? 0 : fallback[cell] & 255);
         }
 
 
@@ -543,18 +551,30 @@ public final class MeshGeneration {
         }
     }
     public record PreparedChunk(long revision, int sectionCount, List<MeshPayload> payloads, long contentHash) {
-        public PreparedChunk compact() {
+        public PreparedChunk compact() { return compact(null); }
+
+        public PreparedChunk compact(final SectionSnapshot[] snapshots) {
             final List<MeshPayload> packed = new ArrayList<>(payloads.size());
             MeshPayload previous = null;
             PackedBiomes field = null;
+            int index = -1;
             for (final MeshPayload p : payloads) {
+                if (p.part() == 0) index++;
                 if (p.part() == 0) {
                     if (previous == null || !previous.sameBiomes(p))
                         field = p.field();
                     previous = p;
                 }
+                me.lilyorb.meshy.network.SurfaceSeed seed = null;
+                if (snapshots != null && p.part() == 0 && p.quads().size() >= me.lilyorb.meshy.network.SurfaceSeed.MIN_FACES) {
+                    final SectionSnapshot snapshot = snapshots[index];
+                    if (snapshot.faceProperties() == null) {
+                        final var candidate = me.lilyorb.meshy.network.SurfaceSeed.capture(snapshot);
+                        if (candidate != null && candidate.worthwhile(p.quads().size())) seed = candidate;
+                    }
+                }
                 packed.add(new MeshPayload(p.chunkX(), p.chunkZ(), p.sectionY(), revision, p.part(), p.last(),
-                        null, PackedQuads.forTransport(p.quads()), PackedModels.forTransport(p.models()), p.part() == 0 ? field : null));
+                        null, PackedQuads.forTransport(p.quads()), PackedModels.forTransport(p.models()), p.part() == 0 ? field : null, seed));
             }
             return new PreparedChunk(revision, sectionCount, List.copyOf(packed), contentHash);
         }

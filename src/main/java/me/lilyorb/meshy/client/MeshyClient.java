@@ -221,15 +221,18 @@ public final class MeshyClient implements ClientModInitializer {
                 metricsTicks = 0;
                 final long builds = BUILT_SECTIONS.getAndSet(0);
                 final long nanos = BUILD_NANOS.getAndSet(0);
-                LoggerFactory.getLogger("Meshy metrics").info(
+                final var metrics = LoggerFactory.getLogger("Meshy metrics");
+                final long retained = RETAINED_SECTIONS.getAndSet(0);
+                final long empty = EMPTY_BUILDS.getAndSet(0);
+                if (metrics.isDebugEnabled()) metrics.debug(
                         "60s client: {} mesh chunks assembled (avg {} ms from manifest), "
                                 + "{} Sodium sections built (avg {} ms elapsed), {} unload controls, "
                                 + "{} retained sections, {} live meshes, {} pending handoffs, {} queued changes, {} rebuild batches, {} unique batch requests, {} stale outputs, {} empty builds",
                         completedChunks,
                         String.format("%.2f", completedChunks == 0 ? 0 : assemblyNanos / 1_000_000.0 / completedChunks),
                         builds, String.format("%.2f", builds == 0 ? 0 : nanos / 1_000_000.0 / builds),
-                        unloadedChunks, RETAINED_SECTIONS.getAndSet(0), MESHES.size(), RECEIPTS.size(), changes.size(),
-                        rebuildBatches, rebuildRequests, staleOutputs, EMPTY_BUILDS.getAndSet(0));
+                        unloadedChunks, retained, MESHES.size(), RECEIPTS.size(), changes.size(),
+                        rebuildBatches, rebuildRequests, staleOutputs, empty);
                 rebuildBatches = rebuildRequests = staleOutputs = 0;
                 completedChunks = 0;
                 assemblyNanos = 0;

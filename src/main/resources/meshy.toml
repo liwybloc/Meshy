@@ -5,3 +5,5 @@ persistent_cache = true
 # Pack retained client faces. Disable only for rebuild profiling.
 packed_quads = true
 bandwidth_debug = false
+# Dense terrain only. Disable to prefer lower decode CPU.
+surface_encoding = true

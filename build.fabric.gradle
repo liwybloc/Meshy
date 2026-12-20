@@ -29,12 +29,11 @@ dependencies {
     compileOnly "maven.modrinth:sodium:${project.sodium_version}"
     runtimeOnly "maven.modrinth:sodium:${project.sodium_version}"
 
-    // freecam non-slug or wahtever
-    runtimeOnly "maven.modrinth:XeEZ3fK2:${project.freecam_artifact_version}"
-    // spark non-slug .. or wahtever
-    runtimeOnly "maven.modrinth:l6YH9Als:Sfi1IoBO"
-
-    runtimeOnly "maven.modrinth:iris:${project.iris_version}"
+    if (providers.gradleProperty("meshyDevMods").orNull == "true") {
+        runtimeOnly "maven.modrinth:XeEZ3fK2:${project.freecam_artifact_version}"
+        runtimeOnly "maven.modrinth:l6YH9Als:Sfi1IoBO"
+        runtimeOnly "maven.modrinth:iris:${project.iris_version}"
+    }
 
     testImplementation "maven.modrinth:sodium:${project.sodium_version}"
     testImplementation 'org.junit.jupiter:junit-jupiter-api:5.11.4'
