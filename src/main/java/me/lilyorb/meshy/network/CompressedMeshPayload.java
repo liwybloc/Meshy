@@ -6,12 +6,15 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
 import org.jspecify.annotations.NonNull;
 
-public record CompressedMeshPayload(
-        long generation,
-        long sequence,
-        int uncompressedLength,
-        byte[] data
-) implements CustomPacketPayload {
+public final class CompressedMeshPayload implements CustomPacketPayload {
+    private final long generation;
+    private final long sequence;
+    private final int uncompressedLength;
+    private final byte[] data;
+
+    public long generation() { return generation; }
+    public long sequence() { return sequence; }
+    public int uncompressedLength() { return uncompressedLength; }
 
     public static final Type<CompressedMeshPayload> TYPE =
             new Type<>(Identifier.fromNamespaceAndPath("meshy", "compressed_batch"));
@@ -21,7 +24,13 @@ public record CompressedMeshPayload(
 
     public static final StreamCodec<RegistryFriendlyByteBuf, CompressedMeshPayload> CODEC = StreamCodec.of(CompressedMeshPayload::write, CompressedMeshPayload::read);
 
-    public CompressedMeshPayload {
+    public CompressedMeshPayload(final long generation, final long sequence, final int uncompressedLength,
+                                 final byte[] data) {
+        this(generation, sequence, uncompressedLength, data, false);
+    }
+
+    private CompressedMeshPayload(final long generation, final long sequence, final int uncompressedLength,
+                                  final byte[] data, final boolean owned) {
         if (generation < 0 || sequence < 0) {
             throw new IllegalArgumentException("Invalid compression sequence");
         }
@@ -34,14 +43,16 @@ public record CompressedMeshPayload(
             throw new IllegalArgumentException("Invalid compressed data");
         }
 
-        data = data.clone();
+        this.generation = generation;
+        this.sequence = sequence;
+        this.uncompressedLength = uncompressedLength;
+        this.data = owned ? data : data.clone();
     }
 
     public int compressedLength() { return data.length; }
 
     public java.nio.ByteBuffer input() { return java.nio.ByteBuffer.wrap(data).asReadOnlyBuffer(); }
 
-    @Override
     public byte[] data() {
         return data.clone();
     }
@@ -63,7 +74,7 @@ public record CompressedMeshPayload(
         final int length = buffer.readVarInt();
         final int compressedLength = buffer.readVarInt();
 
-        if (length < 1 || length > MAX_UNCOMPRESSED
+        if (generation < 0 || sequence < 0 || length < 1 || length > MAX_UNCOMPRESSED
                 || compressedLength < 1 || compressedLength > MAX_COMPRESSED
                 || compressedLength > buffer.readableBytes()) {
             throw new IllegalArgumentException("Invalid compressed mesh length");
@@ -72,7 +83,7 @@ public record CompressedMeshPayload(
         final byte[] data = new byte[compressedLength];
         buffer.readBytes(data);
 
-        return new CompressedMeshPayload(generation, sequence, length, data);
+        return new CompressedMeshPayload(generation, sequence, length, data, true);
     }
 
     @Override

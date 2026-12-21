@@ -113,7 +113,6 @@ public final class MeshCompressionContext implements AutoCloseable {
             ensureOpen();
 
             final ByteBuffer source = input.duplicate();
-            final ByteBuffer original = source.duplicate();
             final int length = source.remaining();
 
             if (length < 1 || length > MAX_UNCOMPRESSED) {
@@ -137,29 +136,30 @@ public final class MeshCompressionContext implements AutoCloseable {
             deflater.setInput(source);
             deflater.finish();
 
-            final ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(length, BUFFER_SIZE));
-
-            while (!deflater.finished()) {
-                final int written = deflater.deflate(buffer);
-
-                if (written == 0 && !deflater.finished()) {
-                    throw new IllegalStateException("Compression stalled");
+            final int first = deflater.deflate(buffer);
+            final byte[] result;
+            if (deflater.finished()) {
+                result = Arrays.copyOf(buffer, first);
+            } else {
+                final var output = new ByteArrayOutputStream(BUFFER_SIZE * 2);
+                output.write(buffer, 0, first);
+                while (!deflater.finished()) {
+                    final int written = deflater.deflate(buffer);
+                    if (written == 0 && !deflater.finished()) throw new IllegalStateException("Compression stalled");
+                    if (written > MAX_COMPRESSED - output.size())
+                        throw new IllegalArgumentException("Compressed payload exceeds limit");
+                    output.write(buffer, 0, written);
                 }
-
-                if (written > MAX_COMPRESSED - output.size()) {
-                    throw new IllegalArgumentException("Compressed payload exceeds limit");
-                }
-
-                output.write(buffer, 0, written);
+                result = output.toByteArray();
             }
 
             deflater.reset();
             if (commit) {
-                ctx.append(original);
+                ctx.append(input);
                 ctx.sequence++;
             }
 
-            return ByteBuffer.wrap(output.toByteArray());
+            return ByteBuffer.wrap(result);
         }
 
         private void ensureOpen() {

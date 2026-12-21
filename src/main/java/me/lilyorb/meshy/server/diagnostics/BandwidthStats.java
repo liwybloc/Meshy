@@ -138,6 +138,18 @@ final class BandwidthStats {
                 && dirty == 0 && jobs == 0 && checked == 0;
     }
 
+    private String movementSummary(final long initialMargin) {
+        final long laterFull = breakdown[Extra.FULL.ordinal()];
+        final String fullFraction = extra.framed() == 0 ? "n/a"
+                : String.format(Locale.ROOT, "%.2f%%", laterFull * 100.0 / extra.framed());
+        final String remoteFraction = replaced.framed() == 0 ? "n/a"
+                : String.format(Locale.ROOT, "%+.2f%%", initialMargin * 100.0 / replaced.framed());
+        final String remaining = baseline().framed() == 0 ? "n/a"
+                : String.format(Locale.ROOT, "%+,d B", initialMargin - extra.framed());
+        return "Remote savings " + remoteFraction + " · later full share of extras " + fullFraction
+                + " · initial margin after tracked extras " + remaining + " (vanilla updates excluded)";
+    }
+
     String summary(final long now, final int threshold) {
         final double seconds = Math.max(0.001, (now - start) / 1e9);
         final Size sent = initial();
@@ -158,6 +170,7 @@ final class BandwidthStats {
                         + "All remote · %,d quads, %,d models, %,d mixed biome sections · raw envelopes %,d B, light %,d B%n"
                         + "All mesh streams · %,d envelopes · %,d B serialized groups → %,d B zlib → %,d B framed · %.2f ms deflate%n"
                         + "Additional traffic · %,d B (refresh %,d, handoff %,d, full %,d, light %,d, control %,d)%n"
+                        + "%s%n"
                         + "Range · %,d holds, %,d quick returns, %,d promotions, %,d cancelled, %,d demotions, %,d recovery full%n"
                         + "Tracked invalidations · block %,d, light %,d, load %,d, unload %,d · jobs submitted %,d%n"
                         + "Refresh decisions · %,d checked (%,d collected), %,d suppressed (%,d collected), %,d sections sent, %,d full replacements%n"
@@ -177,7 +190,7 @@ final class BandwidthStats {
                 envelopes, original, compressed, framed, compressionNanos / 1e6, extra.framed(),
                 breakdown[Extra.REFRESH.ordinal()], breakdown[Extra.HANDOFF.ordinal()], breakdown[Extra.FULL.ordinal()],
                 breakdown[Extra.LIGHT.ordinal()], breakdown[Extra.CONTROL.ordinal()],
-                handoffs[HandoffEvent.HELD.ordinal()], handoffs[HandoffEvent.RETURNED.ordinal()],
+                movementSummary(saved), handoffs[HandoffEvent.HELD.ordinal()], handoffs[HandoffEvent.RETURNED.ordinal()],
                 handoffs[HandoffEvent.PROMOTED.ordinal()], handoffs[HandoffEvent.CANCELLED.ordinal()],
                 handoffs[HandoffEvent.DEMOTED.ordinal()], handoffs[HandoffEvent.RECOVERY.ordinal()],
                 invalidations[0], invalidations[1], invalidations[2], invalidations[3], jobs,

@@ -70,20 +70,33 @@ public final class MeshBatchCodec {
             throw new IllegalArgumentException("Bad group size");
         final int count = group.get();
         if (count < 1 || count > 3) throw new IllegalArgumentException("Bad group count");
-        final List<MeshBatch> result = new ArrayList<>(count);
+        final int start = group.position();
         for (int i = 0; i < count; i++) {
             if (group.remaining() < 4) throw new IllegalArgumentException("Missing batch length");
             final int length = group.getInt();
             if (length < 1 || length > MeshBatch.LIMIT || length > group.remaining())
                 throw new IllegalArgumentException("Invalid batch length");
-            final byte[] bytes = new byte[length];
-            group.get(bytes);
-            final MeshBatch batch = decode(bytes);
+            group.position(group.position() + length);
+        }
+        if (group.hasRemaining()) throw new IllegalArgumentException("Trailing group bytes");
+        group.position(start);
+        final List<MeshBatch> result = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            final int length = group.getInt();
+            final var view = group.slice(group.position(), length);
+            group.position(group.position() + length);
+            final var buffer = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(view), RegistryAccess.EMPTY);
+            final MeshBatch batch;
+            try {
+                batch = read(buffer);
+                if (buffer.isReadable()) throw new IllegalArgumentException("Trailing mesh bytes");
+            } finally {
+                buffer.release();
+            }
             if (count > 1 && (batch.offset() != 0 || batch.total() != batch.pieces().size()))
                 throw new IllegalArgumentException("Grouped fragment");
             result.add(batch);
         }
-        if (group.hasRemaining()) throw new IllegalArgumentException("Trailing group bytes");
         return List.copyOf(result);
     }
 
