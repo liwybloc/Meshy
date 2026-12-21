@@ -8,6 +8,7 @@ import me.lilyorb.meshy.server.MeshGeneration.PreparedChunk;
 public record SectionDelta(long base, int sections, List<MeshPayload> pieces) {
     public static final class Base extends WeakReference<PreparedChunk> {
         private final long wireRevision;
+        private final MeshGeneration.SectionHashes hashes;
         private final int x, z, minY, height;
         private final int biome;
         private final long empty;
@@ -19,6 +20,7 @@ public record SectionDelta(long base, int sections, List<MeshPayload> pieces) {
         private Base(final PreparedChunk chunk, final long wireRevision) {
             super(chunk);
             this.wireRevision = wireRevision;
+            hashes = chunk.hashes();
             final MeshPayload first = chunk.payloads().getFirst();
             x = first.chunkX();
             z = first.chunkZ();
@@ -43,6 +45,30 @@ public record SectionDelta(long base, int sections, List<MeshPayload> pieces) {
                     && part.hasBiomes() && !part.mixedBiomes();
         }
 
+        private SectionDelta compareHashes(final PreparedChunk next) {
+            final List<MeshPayload> parts = next.payloads();
+            List<MeshPayload> changed = null;
+            int cursor = 0, sections = 0;
+            for (int i = 0; i < height; i++) {
+                final int start = cursor;
+                boolean last = false;
+                while (!last) {
+                    if (cursor == parts.size()) return full(next);
+                    final MeshPayload part = parts.get(cursor);
+                    if (part.chunkX() != x || part.chunkZ() != z || part.sectionY() != minY + i
+                            || part.part() != cursor - start) return full(next);
+                    last = part.last();
+                    cursor++;
+                }
+                if (hashes.same(next.hashes(), i)) continue;
+                if (changed == null) changed = new ArrayList<>();
+                sections++;
+                for (int j = start; j < cursor; j++) changed.add(parts.get(j));
+            }
+            if (cursor != parts.size() || sections == height) return full(next);
+            return new SectionDelta(wireRevision, sections, changed == null ? List.of() : List.copyOf(changed));
+        }
+
         public SectionDelta changes(final PreparedChunk next) {
             if (next.revision() <= wireRevision || next.sectionCount() != height) return full(next);
             final PreparedChunk previous = get();
@@ -51,6 +77,7 @@ public record SectionDelta(long base, int sections, List<MeshPayload> pieces) {
                 return delta.base() == -1 || delta.base() == wireRevision ? delta
                         : new SectionDelta(wireRevision, delta.sections(), delta.pieces());
             }
+            if (hashes != null && next.hashes() != null) return compareHashes(next);
             if (empty == 0) return full(next);
             final List<MeshPayload> changes = new ArrayList<>();
             int skipped = 0;

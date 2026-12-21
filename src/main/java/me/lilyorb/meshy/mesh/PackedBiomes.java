@@ -16,6 +16,7 @@ public final class PackedBiomes {
         return id < COMMON.length ? COMMON[id] : new PackedBiomes(1, 0, null, id);
     }
 
+    private final byte[] transport;
     private final int first;
     private final int cellMask;
     private final int bits;
@@ -23,6 +24,7 @@ public final class PackedBiomes {
     private final long[] words;
 
     public PackedBiomes(final int[] ids) {
+        transport = null;
         final int[] source = SectionBiomes.compact(ids);
         first = source[0];
         if (source.length == 1) {
@@ -59,6 +61,7 @@ public final class PackedBiomes {
     }
 
     private PackedBiomes(final int count, final int width, final int[] entries, final int first) {
+        transport = null;
         this.first = first;
         cellMask = count - 1;
         bits = width;
@@ -71,6 +74,25 @@ public final class PackedBiomes {
         final int word = offset >>> 6;
         words[word] |= value << offset;
         if ((offset & 63) + bits > 64) words[word + 1] |= value >>> -offset;
+    }
+
+    public static PackedBiomes decodePair(final int a, final int b, final boolean repeated,
+                                          final java.util.function.LongSupplier readWord) {
+        if (a < 0 || b < 0 || a > 1_000_000 || b > 1_000_000)
+            throw new IllegalArgumentException("Invalid biome pair");
+        final int cells = repeated ? 256 : 4096;
+        final long firstWord = readWord.getAsLong();
+        final int firstId = (firstWord & 1) == 0 ? a : b;
+        final boolean direct = (a | b) <= 1;
+        final var field = new PackedBiomes(cells, 1, direct ? null : new int[]{a, b}, firstId);
+        final long invert = direct && a == 1 ? -1L : 0L;
+        long variation = 0;
+        for (int i = 0; i < field.words.length; i++) {
+            final long word = i == 0 ? firstWord : readWord.getAsLong();
+            field.words[i] = word ^ invert;
+            variation |= word ^ -(firstWord & 1);
+        }
+        return variation == 0 || a == b ? single(firstId) : field;
     }
 
     public static PackedBiomes decode(final int[] entries, final boolean repeated, final IntSupplier readByte) {
@@ -137,6 +159,53 @@ public final class PackedBiomes {
         final int[] ids = new int[SectionBiomes.SIZE];
         for (int i = 0; i < ids.length; i++) ids[i] = get(i);
         return ids;
+    }
+
+    public int paletteSize() {
+        return palette == null ? 0 : palette.length;
+    }
+
+    public int paletteId(final int index) {
+        return palette[index];
+    }
+
+    public long indexWord(final int index) {
+        return words[index];
+    }
+
+    public int indexWords() {
+        return words == null ? 0 : words.length;
+    }
+
+    private PackedBiomes(final PackedBiomes field, final byte[] transport) {
+        this.transport = transport;
+        first = field.first;
+        cellMask = field.cellMask;
+        bits = field.bits;
+        palette = field.palette;
+        words = field.words;
+    }
+
+    public PackedBiomes forTransport() {
+        if (palette == null || repeatedLayers() || bits > 3 || transport != null) return this;
+        final byte[] data = new byte[words.length * 8];
+        for (int i = 0; i < data.length; i++) data[i] = (byte) (words[i >>> 3] >>> ((i & 7) * 8));
+        final byte[] encoded = VoxelBits.encode(data,16,bits);
+        return encoded == null || encoded.length + 8 >= data.length ? this : new PackedBiomes(this,encoded);
+    }
+
+    public int transportLength() { return transport == null ? 0 : transport.length; }
+
+    public void writeTransport(final java.util.function.IntConsumer sink) {
+        for (final byte b : transport) sink.accept(b & 255);
+    }
+
+    public int wireBound() {
+        if (uniform()) return 4;
+        final int cells = cellMask + 1;
+        final int entries = palette == null ? Math.min(cells, 1 << bits) : palette.length;
+        final int width = Integer.SIZE - Integer.numberOfLeadingZeros(entries - 1);
+        return 2 + entries * 3 + cells * width / 8;
     }
 
     public int arrayBytes() {

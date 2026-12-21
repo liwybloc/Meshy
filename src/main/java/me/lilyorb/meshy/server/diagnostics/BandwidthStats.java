@@ -1,5 +1,6 @@
 package me.lilyorb.meshy.server.diagnostics;
 
+import me.lilyorb.meshy.util.network.MeshBatch;
 import java.util.Locale;
 import me.lilyorb.meshy.server.diagnostics.PacketMeter.Size;
 
@@ -13,17 +14,46 @@ final class BandwidthStats {
     private Size full = Size.ZERO;
     private Size mesh = Size.ZERO;
     private Size light = Size.ZERO;
+    private long packedLights, originalLightBytes, packedLightBytes;
+
+    void compactLight(final Size original, final Size packed) {
+        packedLights++;
+        originalLightBytes += original.framed();
+        packedLightBytes += packed.framed();
+    }
+
     private Size replaced = Size.ZERO;
     private Size extra = Size.ZERO;
     private final long[] breakdown = new long[Extra.values().length];
     private long failures;
+    private final long[] invalidations = new long[4];
+    private long dirty, jobs, checked, collected, suppressed, suppressedCollected, changed, replacements;
+
+    void invalidated(final int reason) {
+        invalidations[reason]++;
+        dirty++;
+    }
+
+    void job() { jobs++; }
+
+    void refresh(final boolean expired, final int sections, final boolean replacement) {
+        checked++;
+        if (expired) collected++;
+        if (sections == 0) {
+            suppressed++;
+            if (expired) suppressedCollected++;
+        }
+        if (replacement) replacements++;
+        changed += sections;
+    }
     private long wins, losses, ties, excess, largestExcess;
     private long fragments, fragmentedBytes;
+    private long explicitBytes, better, worse;
     private long surfaceSections, surfaceColumns, surfaceBytes, surfaceVanilla;
     private long quads, models, mixedBiomes;
 
-    void geometry(final java.util.List<me.lilyorb.meshy.network.MeshBatchPayload> batches,
-                  final Size encoded, final Size lighting, final Size baseline) {
+    void geometry(final java.util.List<MeshBatch> batches,
+                  final Size encoded, final Size lighting, final Size baseline, final Size explicit) {
         int surfaces = 0;
         for (final var batch : batches) {
             surfaces += batch.surfaceSections();
@@ -38,6 +68,9 @@ final class BandwidthStats {
         surfaceColumns++;
         surfaceBytes += encoded.framed() + lighting.framed();
         surfaceVanilla += baseline.framed();
+        explicitBytes += explicit.framed() + lighting.framed();
+        if (encoded.framed() < explicit.framed()) better++;
+        if (encoded.framed() > explicit.framed()) worse++;
     }
 
     BandwidthStats(final long now) {
@@ -50,7 +83,22 @@ final class BandwidthStats {
     }
 
     void mesh(final Size batches, final int count, final Size lighting, final Size baseline) {
-        meshCount++;
+        delivery(batches, count, lighting, baseline, 1);
+    }
+
+    private long original, compressed, framed, compressionNanos, envelopes, groups;
+
+    void compression(final int raw, final int zlib, final Size size, final long nanos) {
+        original += raw;
+        compressed += zlib;
+        framed += size.framed();
+        compressionNanos += nanos;
+        envelopes++;
+    }
+
+    void delivery(final Size batches, final int count, final Size lighting, final Size baseline, final int columns) {
+        meshCount += columns;
+        groups++;
         final long remote = batches.framed() + lighting.framed();
         final long difference = remote - baseline.framed();
         if (difference > 0) {
@@ -81,7 +129,8 @@ final class BandwidthStats {
     Size total() { return initial().plus(extra); }
 
     boolean empty() {
-        return fullCount == 0 && meshCount == 0 && extra.framed() == 0 && failures == 0;
+        return fullCount == 0 && meshCount == 0 && extra.framed() == 0 && failures == 0
+                && dirty == 0 && jobs == 0 && checked == 0;
     }
 
     String summary(final long now, final int threshold) {
@@ -96,24 +145,34 @@ final class BandwidthStats {
                 "Meshy server estimate over %.1f s, compression %s%s%n"
                         + "Initial delivery · %,d full + %,d remote (%,d batches) · %,d B hybrid vs %,d B all full · %s%n"
                         + "Framed · full %,d B, meshes %,d B, lighting %,d B · before framing and compression %,d vs %,d B%n"
+                        + "Compact initial light · %,d columns · %,d B vs %,d B vanilla light · net savings %,d B%n"
                         + "Paired remote · %,d B including light vs %,d B replaced · mean %.1f vs %.1f B%n"
-                        + "Smaller %,d · equal %,d · larger %,d (%,d B excess, peak %,d B) · split columns %,d (%,d B)%n"
-                        + "Surface mode · %,d sections in %,d columns · %,d B including light vs %,d B replaced%n"
-                        + "All remote · %,d quads, %,d models, %,d mixed biome sections · raw mesh %,d B, light %,d B%n"
+                        + "Delivery groups %,d · Smaller %,d · equal %,d · larger %,d (%,d B excess, peak %,d B) · split columns %,d (%,d B)%n"
+                        + "Surface mode · %,d sections in %,d groups · %,d B including light vs %,d B replaced%n"
+                        + "Same groups explicit · %,d B including light · surface saved %,d B · smaller %,d, larger %,d%n"
+                        + "All remote · %,d quads, %,d models, %,d mixed biome sections · raw envelopes %,d B, light %,d B%n"
+                        + "All mesh streams · %,d envelopes · %,d B serialized groups → %,d B zlib → %,d B framed · %.2f ms deflate%n"
                         + "Additional traffic · %,d B (refresh %,d, handoff %,d, full %,d, light %,d, control %,d)%n"
+                        + "Tracked invalidations · block %,d, light %,d, load %,d, unload %,d · jobs submitted %,d%n"
+                        + "Refresh decisions · %,d checked (%,d collected), %,d suppressed (%,d collected), %,d sections sent, %,d full replacements%n"
                         + "Tracked total · %,d B · %.2f KiB/s · initial %.2f vs %.2f KiB/s all full",
                 seconds, threshold < 0 ? "off" : "threshold " + threshold + " B",
                 failures == 0 ? "" : " · INCOMPLETE, skipped events " + failures,
                 fullCount, meshCount, batchCount, sent.framed(), vanilla.framed(), comparison,
                 full.framed(), mesh.framed(), light.framed(), sent.raw(), vanilla.raw(),
+                packedLights, packedLightBytes, originalLightBytes, originalLightBytes - packedLightBytes,
                 mesh.framed() + light.framed(), replaced.framed(),
                 (mesh.framed()+light.framed()) / (double) Math.max(1,meshCount),
                 replaced.framed() / (double) Math.max(1,meshCount),
-                wins, ties, losses, excess, largestExcess, fragments, fragmentedBytes,
+                groups, wins, ties, losses, excess, largestExcess, fragments, fragmentedBytes,
                 surfaceSections, surfaceColumns, surfaceBytes, surfaceVanilla,
-                quads, models, mixedBiomes, mesh.raw(), light.raw(), extra.framed(),
+                explicitBytes, explicitBytes - surfaceBytes, better, worse,
+                quads, models, mixedBiomes, mesh.raw(), light.raw(),
+                envelopes, original, compressed, framed, compressionNanos / 1e6, extra.framed(),
                 breakdown[Extra.REFRESH.ordinal()], breakdown[Extra.HANDOFF.ordinal()], breakdown[Extra.FULL.ordinal()],
                 breakdown[Extra.LIGHT.ordinal()], breakdown[Extra.CONTROL.ordinal()],
+                invalidations[0], invalidations[1], invalidations[2], invalidations[3], jobs,
+                checked, collected, suppressed, suppressedCollected, changed, replacements,
                 total().framed(), total().framed() / (1024 * seconds), sent.framed() / (1024 * seconds),
                 vanilla.framed() / (1024 * seconds));
     }

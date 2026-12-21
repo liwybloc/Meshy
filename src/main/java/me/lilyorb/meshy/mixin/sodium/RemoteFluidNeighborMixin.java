@@ -38,7 +38,7 @@ public abstract class RemoteFluidNeighborMixin implements SodiumBiomeAccess {
             at = @At("HEAD"), cancellable = true)
     private void meshy$remoteFluidNeighbor(final int x, final int y, final int z,
                                            final CallbackInfoReturnable<BlockState> info) {
-        if (!MeshyClient.active()) return;
+        if (MeshyClient.inactive()) return;
         final BlockState fluid = MeshyClient.fluidBlockAt(x, y, z);
         if (fluid != null && this.level.getChunkSource().getChunk(x >> 4, z >> 4, false) == null)
             info.setReturnValue(fluid);
@@ -47,7 +47,7 @@ public abstract class RemoteFluidNeighborMixin implements SodiumBiomeAccess {
             at = @At("HEAD"), cancellable = true)
     private void meshy$remoteFluidLight(final LightLayer layer, final BlockPos pos,
                                         final CallbackInfoReturnable<Integer> info) {
-        if (!MeshyClient.active() || this.volume == null || !this.volume.isInside(pos.getX(), pos.getY(), pos.getZ())) return;
+        if (MeshyClient.inactive() || this.volume == null || !this.volume.isInside(pos.getX(), pos.getY(), pos.getZ())) return;
         final int light = MeshyClient.fluidLightAt(pos.getX(), pos.getY(), pos.getZ());
         if (light >= 0 && this.level.getChunkSource().getChunk(pos.getX() >> 4, pos.getZ() >> 4, false) == null)
             info.setReturnValue(layer == LightLayer.SKY ? light >> 4 : light & 15);
@@ -57,7 +57,7 @@ public abstract class RemoteFluidNeighborMixin implements SodiumBiomeAccess {
             at = @At("HEAD"), cancellable = true)
     private void meshy$remoteFluidRawLight(final BlockPos pos, final int skyDarken,
                                            final CallbackInfoReturnable<Integer> info) {
-        if (!MeshyClient.active() || this.volume == null || !this.volume.isInside(pos.getX(), pos.getY(), pos.getZ())) return;
+        if (MeshyClient.inactive() || this.volume == null || !this.volume.isInside(pos.getX(), pos.getY(), pos.getZ())) return;
         final int light = MeshyClient.fluidLightAt(pos.getX(), pos.getY(), pos.getZ());
         if (light >= 0 && this.level.getChunkSource().getChunk(pos.getX() >> 4, pos.getZ() >> 4, false) == null)
             info.setReturnValue(Math.max((light >> 4) - skyDarken, light & 15));

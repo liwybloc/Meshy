@@ -37,7 +37,14 @@ public class PlayerChunkSenderMixin {
 
     @Inject(method = "sendNextChunks", at = @At("RETURN"))
     private void meshy$endBatch(final ServerPlayer player, final CallbackInfo info) {
+        Meshy.flushMeshes(player);
         this.meshy$player = null;
+    }
+
+    @Inject(method = "sendNextChunks", at = @At(value = "NEW",
+            target = "net/minecraft/network/protocol/game/ClientboundChunkBatchFinishedPacket"))
+    private void meshy$flushBeforeFinish(final ServerPlayer player, final CallbackInfo info) {
+        Meshy.flushMeshes(player);
     }
 
     @Inject(method = "collectChunksToSend", at = @At("RETURN"), cancellable = true)

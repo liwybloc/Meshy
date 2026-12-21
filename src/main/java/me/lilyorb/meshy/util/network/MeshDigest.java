@@ -1,4 +1,6 @@
-package me.lilyorb.meshy.network;
+package me.lilyorb.meshy.util.network;
+
+import me.lilyorb.meshy.network.MeshPayload;
 
 import java.util.List;
 

@@ -3,16 +3,18 @@ package me.lilyorb.meshy.server.diagnostics;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import java.util.List;
 import java.util.function.Consumer;
+import me.lilyorb.meshy.Meshy;
 import me.lilyorb.meshy.MeshyConfig;
-import me.lilyorb.meshy.network.MeshBatchPayload;
+import me.lilyorb.meshy.network.CompressedMeshPayload;
+import me.lilyorb.meshy.network.LightPayload;
 import me.lilyorb.meshy.network.MeshControlPayload;
+import me.lilyorb.meshy.server.MeshGeneration.SectionSnapshot;
 import me.lilyorb.meshy.server.diagnostics.BandwidthStats.Extra;
 import me.lilyorb.meshy.server.diagnostics.PacketMeter.Size;
-import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.minecraft.commands.CommandPermissionLevels;
+import me.lilyorb.meshy.util.network.MeshBatch;
+import me.lilyorb.meshy.util.network.MeshBatchCodec;
+import me.lilyorb.meshy.util.network.MeshCompressionContext;
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.Commands;
-import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundLightUpdatePacket;
@@ -24,13 +26,16 @@ import org.slf4j.LoggerFactory;
 
 public final class BandwidthDebug {
     private static final Logger LOGGER = LoggerFactory.getLogger("Meshy bandwidth");
-    private static BandwidthDebug active;
+    static BandwidthDebug active;
     private final PacketMeter meter;
-    private final int threshold;
-    private BandwidthStats total;
+    final int threshold;
+    BandwidthStats total;
     private BandwidthStats window;
     private long since;
     private boolean warned;
+    static TerrainWriter writer;
+    static TerrainSources sources;
+    static long missed;
 
     private BandwidthDebug(final MinecraftServer server) {
         threshold = server.getCompressionThreshold();
@@ -38,19 +43,22 @@ public final class BandwidthDebug {
         reset();
     }
 
-    public static void register() {
-        CommandRegistrationCallback.EVENT.register((dispatcher, _, _) ->
-                dispatcher.register(Commands.literal("meshy").then(command())));
-    }
+    public static void register() { BandwidthCommands.register(); }
 
     static LiteralArgumentBuilder<CommandSourceStack> command() {
-        return Commands.literal("bandwidth")
-                .requires(Commands.hasPermission(CommandPermissionLevels.LEVEL_ADMINS))
-                .executes(context -> status(context.getSource(), false))
-                .then(Commands.literal("status").executes(context -> status(context.getSource(), false)))
-                .then(Commands.literal("start").executes(context -> start(context.getSource())))
-                .then(Commands.literal("reset").executes(context -> reset(context.getSource())))
-                .then(Commands.literal("stop").executes(context -> status(context.getSource(), true)));
+        return BandwidthCommands.command();
+    }
+
+    public static void remember(final java.util.concurrent.CompletableFuture<?> job, final int minimumY,
+                                final SectionSnapshot[] snapshots) {
+        if (sources != null && !writer.stopped()) sources.add(job,minimumY,snapshots);
+    }
+
+    public static void shutdown() {
+        close();
+        if (writer != null) writer.awaitShutdown();
+        writer = null;
+        sources = null;
     }
 
     public static void onStart(final MinecraftServer server) {
@@ -58,7 +66,7 @@ public final class BandwidthDebug {
         if (Boolean.TRUE.equals(MeshyConfig.get().getBoolean("bandwidth_debug"))) open(server);
     }
 
-    private static boolean open(final MinecraftServer server) {
+    static boolean open(final MinecraftServer server) {
         try {
             active = new BandwidthDebug(server);
             LOGGER.info("Meshy bandwidth estimates enabled. Encoding comparison packets costs server CPU.");
@@ -70,47 +78,42 @@ public final class BandwidthDebug {
     }
 
     public static void close() {
+        if (writer != null) writer.stop();
+        sources = null;
         if (active == null) return;
         final BandwidthDebug previous = active;
         active = null;
         previous.meter.close();
     }
 
-    private static int start(final CommandSourceStack source) {
-        if (active != null) return status(source, false);
-        if (!open(source.getServer())) {
-            source.sendFailure(Component.literal("Could not start estimates. Check the server log."));
-            return 0;
-        }
-        source.sendSuccess(() -> Component.literal("Meshy bandwidth estimates started. Extra encoding costs server CPU."), false);
-        return 1;
-    }
-
-    private static int status(final CommandSourceStack source, final boolean stop) {
-        if (active == null) {
-            source.sendSuccess(() -> Component.literal("Meshy bandwidth estimates off. Use /meshy bandwidth start."), false);
-            return 0;
-        }
-        final String report = active.total.summary(System.nanoTime(), active.threshold);
-        if (stop) close();
-        source.sendSuccess(() -> Component.literal(report + (stop ? "\nMeasurement stopped." : "")), false);
-        return 1;
-    }
-
-    private static int reset(final CommandSourceStack source) {
-        if (active == null) return status(source, false);
-        active.reset();
-        source.sendSuccess(() -> Component.literal("Meshy bandwidth counters reset."), false);
-        return 1;
-    }
-
-    private void reset() {
+    void reset() {
         since = System.nanoTime();
         total = new BandwidthStats(since);
         window = new BandwidthStats(since);
     }
 
+    public enum Cause { BLOCK, LIGHT, LOAD, UNLOAD }
+
+    public static void invalidated(final Cause cause) {
+        if (active == null) return;
+        active.total.invalidated(cause.ordinal());
+        active.window.invalidated(cause.ordinal());
+    }
+
+    public static void job() {
+        if (active == null) return;
+        active.total.job();
+        active.window.job();
+    }
+
+    public static void refresh(final boolean expired, final int sections, final boolean replacement) {
+        if (active == null) return;
+        active.total.refresh(expired, sections, replacement);
+        active.window.refresh(expired, sections, replacement);
+    }
+
     public static void tick() {
+        if (writer != null && writer.stopped()) sources = null;
         if (active == null) return;
         final long now = System.nanoTime();
         if (now - active.since < 60_000_000_000L) return;
@@ -140,25 +143,79 @@ public final class BandwidthDebug {
         });
     }
 
-    public static void remote(final ServerLevel level, final LevelChunk chunk, final List<MeshBatchPayload> batches,
-                              final ClientboundLightUpdatePacket lighting) {
+    public record Frame(CompressedMeshPayload packet, CompressedMeshPayload explicit, long nanos) {}
+
+    public static boolean enabled() { return active != null; }
+
+    public static CompressedMeshPayload preview(final MeshCompressionContext.Deflate encoder,
+                                                final List<MeshBatch> parts) {
+        if (parts.stream().noneMatch(part -> part.surfaceSections() > 0)) return null;
+        try {
+            return encoder.preview(MeshBatchCodec.encode(parts.stream().map(MeshBatch::explicit).toList()));
+        } catch (final RuntimeException error) {
+            active.total.failed();
+            active.window.failed();
+            return null;
+        }
+    }
+
+    public record LightFrame(ClientboundLightUpdatePacket original, LightPayload compact) {
+        private Size measure(final PacketMeter meter) {
+            return compact == null ? meter.measure(original) : meter.measure(compact);
+        }
+    }
+
+    public static void remote(final ServerLevel level, final List<LevelChunk> chunks, final List<MeshBatch> batches,
+                              final List<LightFrame> lights, final List<Frame> frames) {
         if (active == null) return;
         active.sample(debug -> {
-            final Size mesh = debug.batches(batches);
-            final Size light = debug.meter.measure(lighting);
-            final Size baseline = debug.meter.measure(new ClientboundLevelChunkWithLightPacket(
-                    chunk, level.getLightEngine(), null, null));
-            debug.total.mesh(mesh, batches.size(), light, baseline);
-            debug.window.mesh(mesh, batches.size(), light, baseline);
-            debug.total.geometry(batches, mesh, light, baseline);
-            debug.window.geometry(batches, mesh, light, baseline);
+            Size mesh = Size.ZERO;
+            Size explicit = Size.ZERO;
+            Size light = Size.ZERO;
+            Size baseline = Size.ZERO;
+            for (final Frame frame : frames) {
+                final Size measured = debug.measure(frame);
+                mesh = mesh.plus(measured);
+                explicit = explicit.plus(frame.explicit() == null ? measured : debug.meter.measure(frame.explicit()));
+            }
+            for (int i = 0; i < chunks.size(); i++) {
+                final LevelChunk chunk = chunks.get(i);
+                final LightFrame frame = lights.get(i);
+                final Size oneLight = frame.measure(debug.meter);
+                if (frame.compact() != null) {
+                    final Size original = debug.meter.measure(frame.original());
+                    debug.total.compactLight(original, oneLight);
+                    debug.window.compactLight(original, oneLight);
+                }
+                final Size oneFull = debug.meter.measure(new ClientboundLevelChunkWithLightPacket(
+                        chunk, level.getLightEngine(), null, null));
+                light = light.plus(oneLight);
+                baseline = baseline.plus(oneFull);
+                if (sources == null || writer.stopped()) continue;
+                final List<MeshBatch> column = chunks.size() == 1 ? batches : List.of(batches.get(i));
+                final var first = column.getFirst().pieces().getFirst();
+                final var source = sources.find(Meshy.captureJob(level, chunk.getPos(), first.revision()));
+                if (source == null) {
+                    missed++;
+                    continue;
+                }
+                final int n = chunks.size();
+                final Size share = new Size(mesh.raw() / n + (i < mesh.raw() % n ? 1 : 0),
+                        mesh.framed() / n + (i < mesh.framed() % n ? 1 : 0));
+                source.submit(writer, TerrainSample.Kind.INITIAL, column, share, oneLight, oneFull);
+            }
+            debug.total.delivery(mesh, frames.size(), light, baseline, chunks.size());
+            debug.window.delivery(mesh, frames.size(), light, baseline, chunks.size());
+            debug.total.geometry(batches, mesh, light, baseline, explicit);
+            debug.window.geometry(batches, mesh, light, baseline, explicit);
         });
     }
 
-    private Size batches(final List<MeshBatchPayload> batches) {
-        Size sum = Size.ZERO;
-        for (final MeshBatchPayload packet : batches) sum = sum.plus(meter.measure(packet));
-        return sum;
+    private Size measure(final Frame frame) {
+        final Size measured = meter.measure(frame.packet());
+        total.compression(frame.packet().uncompressedLength(), frame.packet().compressedLength(), measured, frame.nanos());
+        window.compression(frame.packet().uncompressedLength(), frame.packet().compressedLength(), measured, frame.nanos());
+        return measured;
     }
 
     private void extra(final Extra kind, final Size size) {
@@ -166,17 +223,19 @@ public final class BandwidthDebug {
         window.extra(kind, size);
     }
 
-    public static void updates(final List<MeshBatchPayload> batches, final boolean handoff) {
-        if (active != null) active.sample(debug ->
-                debug.extra(handoff ? Extra.HANDOFF : Extra.REFRESH, debug.batches(batches)));
+    public static void updates(final List<Frame> frames, final boolean handoff) {
+        if (active != null) active.sample(debug -> {
+            for (final Frame frame : frames)
+                debug.extra(handoff ? Extra.HANDOFF : Extra.REFRESH, debug.measure(frame));
+        });
     }
 
     public static void extraFull(final ClientboundLevelChunkWithLightPacket packet) {
         if (active != null) active.sample(debug -> debug.extra(Extra.FULL, debug.meter.measure(packet)));
     }
 
-    public static void light(final ClientboundLightUpdatePacket packet) {
-        if (active != null) active.sample(debug -> debug.extra(Extra.LIGHT, debug.meter.measure(packet)));
+    public static void light(final LightFrame packet) {
+        if (active != null) active.sample(debug -> debug.extra(Extra.LIGHT, packet.measure(debug.meter)));
     }
 
     public static void forget(final ClientboundForgetLevelChunkPacket packet) {

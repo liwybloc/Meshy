@@ -7,7 +7,7 @@ import net.minecraft.resources.Identifier;
 import org.jspecify.annotations.NonNull;
 
 public record MeshCapabilitiesPayload(int protocol, boolean rendererAvailable) implements CustomPacketPayload {
-    public static final int PROTOCOL = 20;
+    public static final int PROTOCOL = 26;
     public static final Type<MeshCapabilitiesPayload> TYPE =
             new Type<>(Identifier.fromNamespaceAndPath("meshy", "capabilities"));
     public static final StreamCodec<RegistryFriendlyByteBuf, MeshCapabilitiesPayload> CODEC =

@@ -21,7 +21,7 @@ public abstract class ChunkTrackerMixin {
     @Redirect(method = "updateMerged", at = @At(value = "INVOKE", target = "Lit/unimi/dsi/fastutil/longs/Long2IntOpenHashMap;get(J)I", ordinal = 1))
     private int meshy$allowMissingNeighbors(final Long2IntOpenHashMap map, final long key) {
         final int status = map.get(key);
-        if (status == 3 || !MeshyClient.active()) return status;
+        if (status == 3 || MeshyClient.inactive()) return status;
         return MeshyClient.hasMeshChunk(net.minecraft.world.level.ChunkPos.getX(key),
                 net.minecraft.world.level.ChunkPos.getZ(key)) ? 3 : status;
     }

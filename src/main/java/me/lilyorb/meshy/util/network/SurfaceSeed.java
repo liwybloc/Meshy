@@ -1,39 +1,43 @@
-package me.lilyorb.meshy.network;
+package me.lilyorb.meshy.util.network;
 
-import java.util.Arrays;
-import java.util.List;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import java.util.Arrays;
+import java.util.List;
 import me.lilyorb.meshy.mesh.GreedyMesher;
+import me.lilyorb.meshy.mesh.ModelNeighborhood;
+import me.lilyorb.meshy.mesh.VoxelBits;
+import me.lilyorb.meshy.network.MeshPayload.ModelBlock;
 import me.lilyorb.meshy.server.MeshGeneration.SectionSnapshot;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import static me.lilyorb.meshy.util.network.SurfaceCoverage.*;
 
 public final class SurfaceSeed {
-    public static final int MIN_FACES = 1536;
+    public static final int MIN_FACES = 32;
     private static final int N = GreedyMesher.INPUT_SIZE;
     private final byte[] solid;
     private final int[] palette;
     private final byte[] indices;
 
+    private final int[] predictions;
+    private final int lightFormat;
     private final byte[] lights;
     private final byte[] fallback;
 
-    private SurfaceSeed(final byte[] solid, final int[] palette, final byte[] indices,
-                        final byte[] lights, final byte[] fallback) {
+    private SurfaceSeed(final SectionSnapshot source, final byte[] solid, final int[] palette, final byte[] indices,
+                        final int lightFormat, final byte[] lights, final byte[] fallback) {
+        this.lightFormat = lightFormat;
         this.lights = lights;
+        predictions = source.models().isEmpty() ? null : new int[source.models().size()];
+        for (int i = 0; i < source.models().size(); i++) {
+            final int pos = source.models().get(i).position();
+            predictions[i] = pos << 20 | ModelNeighborhood.predict(source.halo(),pos);
+        }
         this.fallback = fallback;
-        this.solid = solid;
+        final byte[] spatial = VoxelBits.encode(solid,18,1);
+        this.solid = spatial == null || spatial.length > 512 ? solid : spatial;
         this.palette = palette;
         this.indices = indices;
-    }
-
-    private static boolean notExposed(final int[] halo, final int at) {
-        return halo[at - 1] != 0 && halo[at + 1] != 0 && halo[at - 18] != 0 && halo[at + 18] != 0
-                && halo[at - 324] != 0 && halo[at + 324] != 0;
-    }
-
-    private static int index(final int cell) {
-        return GreedyMesher.index(cell & 15, cell >>> 8, cell >>> 4 & 15);
     }
 
     private static int width(final int count) {
@@ -81,24 +85,34 @@ public final class SurfaceSeed {
         final short[] light = source.lightHalo();
         if (light.length != N) return null;
         boolean constant = true;
-        int valid = 0;
+        int valid = 0, sample = -1;
+        boolean same = true;
         for (final short value : light) {
             if (value < -1 || value > 255) return null;
-            if (value >= 0) valid++;
+            if (value >= 0) {
+                if (sample < 0) sample = value;
+                same &= sample == value;
+                valid++;
+            }
             constant &= value == light[0];
         }
         final byte[] missing = source.fallback();
         final byte[] fallback = missing == null || allZero(missing) ? null : missing.clone();
-        if (constant) return new SurfaceSeed(solid, palette, packed,
+        if (constant) return new SurfaceSeed(source, solid, palette, packed, 1,
                 new byte[]{(byte) ((light[0]+1) >>> 8), (byte) (light[0]+1)}, fallback);
-        final byte[] lights = new byte[N / 8 + valid];
+        final byte[] lights = new byte[N / 8 + (same ? 1 : valid)];
         int j = N / 8;
         for (int i = 0; i < N; i++) {
             if (light[i] < 0) continue;
             lights[i >>> 3] |= (byte) (1 << (i & 7));
-            lights[j++] = (byte) light[i];
+            if (!same) lights[j++] = (byte) light[i];
         }
-        return new SurfaceSeed(solid, palette, packed, lights, fallback);
+        if (same) lights[j] = (byte) sample;
+        final byte[] predicted = coverage(halo);
+        if (Arrays.equals(predicted, 0, predicted.length, lights, 0, predicted.length))
+            return new SurfaceSeed(source, solid, palette, packed, same ? 5 : 4,
+                    Arrays.copyOfRange(lights, predicted.length, lights.length), fallback);
+        return new SurfaceSeed(source, solid, palette, packed, same ? 3 : 0, lights, fallback);
     }
 
     private static boolean allZero(final byte[] data) {
@@ -106,7 +120,18 @@ public final class SurfaceSeed {
         return true;
     }
 
+    public boolean predicts(final List<ModelBlock> models) {
+        if (predictions == null || models.size() != predictions.length) return false;
+        for (int i = 0; i < predictions.length; i++) {
+            if ((predictions[i] >>> 20) != models.get(i).position()) return false;
+        }
+        return true;
+    }
+
+    public int prediction(final int index) { return predictions[index] & 0xfffff; }
+
     public void write(final RegistryFriendlyByteBuf buffer) {
+        buffer.writeVarInt(solid.length);
         buffer.writeBytes(solid);
         buffer.writeVarInt(palette.length);
         for (final int id : palette) buffer.writeVarInt(id);
@@ -114,7 +139,13 @@ public final class SurfaceSeed {
     }
 
     public boolean worthwhile(final int firstCount) {
-        return firstCount >= MIN_FACES && palette.length <= 256 && rawBound() < firstCount * 4;
+        if (firstCount < 384 && lightFormat < 4) return false;
+        if (firstCount < MIN_FACES || palette.length > 256) return false;
+        if (firstCount < 1536 && lightFormat == 1) return false;
+        if (lightFormat >= 4 && fallback == null && palette.length <= 32
+                && rawBound() < 768 + firstCount * 7) return true;
+        if (lightFormat >= 4 && rawBound() < firstCount * 7) return true;
+        return rawBound() < firstCount * 5;
     }
 
     public int rawBound() {
@@ -123,26 +154,37 @@ public final class SurfaceSeed {
     }
 
     public void writeLight(final RegistryFriendlyByteBuf b) {
-        b.writeBoolean(lights.length == 2);
+        b.writeByte(lightFormat);
         b.writeBytes(lights);
         b.writeBoolean(fallback != null);
         if (fallback != null) b.writeBytes(fallback);
     }
 
     public static SectionSnapshot read(final RegistryFriendlyByteBuf b, final int[] biomes) {
-        final int[] halo = readHalo(b);
+        return readLight(b, biomes, readHalo(b));
+    }
+
+    static SectionSnapshot readLight(final RegistryFriendlyByteBuf b, final int[] biomes, final int[] halo) {
         final int format = b.readUnsignedByte();
         final short[] light = new short[N];
         if (format == 1) {
             final int value = b.readUnsignedShort();
             if (value > 256) throw new IllegalArgumentException("Bad constant light");
             Arrays.fill(light, (short) (value-1));
-        } else if (format == 0) {
+        } else if (format == 4 || format == 5) {
+            final byte[] mask = coverage(halo);
+            final int shared = format == 5 ? b.readUnsignedByte() : -1;
+            for (int i = 0; i < N; i++) {
+                final boolean valid = (mask[i >>> 3] & (1 << (i & 7))) != 0;
+                light[i] = (short) (!valid ? -1 : shared >= 0 ? shared : b.readUnsignedByte());
+            }
+        } else if (format == 0 || format == 3) {
             final int start = b.readerIndex();
             b.skipBytes(N / 8);
+            final int shared = format == 3 ? b.readUnsignedByte() : -1;
             for (int i=0; i<N; i++) {
                 final int bit = b.getUnsignedByte(start + (i >>> 3)) >>> (i & 7);
-                light[i] = (short) ((bit & 1) == 0 ? -1 : b.readUnsignedByte());
+                light[i] = (short) ((bit & 1) == 0 ? -1 : shared >= 0 ? shared : b.readUnsignedByte());
             }
         } else throw new IllegalArgumentException("Bad surface lighting");
         final int mode = b.readUnsignedByte();
@@ -153,9 +195,15 @@ public final class SurfaceSeed {
     }
 
     public static int[] readHalo(final RegistryFriendlyByteBuf buffer) {
+        final int length = buffer.readVarInt();
+        if (length < 4 || length > N / 8 || length > buffer.readableBytes())
+            throw new IllegalArgumentException("Bad occupancy size");
+        final byte[] data = new byte[length];
+        buffer.readBytes(data);
+        final byte[] occupancy = length == N / 8 ? data : VoxelBits.decode(data,18,1);
         final int[] halo = new int[N];
         for (int i = 0; i < N; i += 8) {
-            final int word = buffer.readUnsignedByte();
+            final int word = occupancy[i >>> 3] & 255;
             for (int j = 0; j < 8; j++) halo[i+j] = word >>> j & 1;
         }
         final int count = buffer.readVarInt();

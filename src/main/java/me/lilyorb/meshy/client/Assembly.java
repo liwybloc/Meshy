@@ -1,5 +1,6 @@
 package me.lilyorb.meshy.client;
 
+import me.lilyorb.meshy.util.network.MeshBatch;
 import java.util.*;
 import me.lilyorb.meshy.mesh.PackedBiomes;
 import me.lilyorb.meshy.network.*;
@@ -13,7 +14,7 @@ public final class Assembly {
     private long nextY;
     private final long started = System.nanoTime();
 
-    public Assembly(final MeshBatchPayload first, final int minY, final int maxY, final long installed) {
+    public Assembly(final MeshBatch first, final int minY, final int maxY, final long installed) {
         final MeshPayload p = first.pieces().getFirst();
         x = p.chunkX();
         z = p.chunkZ();
@@ -32,7 +33,7 @@ public final class Assembly {
         parts = new ArrayList<>(total);
     }
 
-    public boolean add(final MeshBatchPayload packet) {
+    public boolean add(final MeshBatch packet) {
         final int size = parts.size(), completed = complete, part = nextPart;
         final int oldArea = area, oldModels = models;
         final long y = nextY;
@@ -49,7 +50,7 @@ public final class Assembly {
         }
     }
 
-    private boolean append(final MeshBatchPayload packet) {
+    private boolean append(final MeshBatch packet) {
         if (packet.offset() != parts.size() || packet.sections() != count || packet.total() != total
                 || packet.base() != base || packet.ticket() != ticket)
             throw new IllegalArgumentException("Discontinuous mesh transaction");
@@ -128,18 +129,18 @@ public final class Assembly {
                 blocks += p.models().size();
                 last = p;
             }
-            final MeshPayload.Quad[] quads = new MeshPayload.Quad[faces];
+            final MeshPayload.Quad[] quads = faces == 0 ? null : new MeshPayload.Quad[faces];
             int offset = 0;
             final List<MeshPayload.ModelBlock> models = blocks == 0 ? List.of() : new ArrayList<>(blocks);
             for (int j = start; j < i; j++) {
                 final MeshPayload piece = ordered.get(j);
-                offset = piece.copyFaces(quads, offset);
+                if (faces != 0) offset = piece.copyFaces(quads, offset);
                 if (!piece.models().isEmpty()) {
                     models.addAll(piece.models());
                 }
             }
             result.add(new Section(first.sectionY(), first.field(),
-                    Collections.unmodifiableList(Arrays.asList(quads)),
+                    faces == 0 ? List.of() : Collections.unmodifiableList(Arrays.asList(quads)),
                     blocks == 0 ? models : Collections.unmodifiableList(models)));
         }
         return result;

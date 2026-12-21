@@ -1,9 +1,5 @@
 package me.lilyorb.meshy.server.cache;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.file.Files;
@@ -11,31 +7,25 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.LinkedHashMap;
 import java.util.zip.CRC32C;
-import java.util.zip.Deflater;
-import java.util.zip.DeflaterOutputStream;
-import java.util.zip.InflaterInputStream;
-
-import io.netty.buffer.Unpooled;
 import me.lilyorb.meshy.mixin.MinecraftServerStorageAccessor;
 import me.lilyorb.meshy.network.MeshPayload;
-import net.minecraft.core.RegistryAccess;
-import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import static me.lilyorb.meshy.server.cache.CachedMeshCodec.*;
 
 public final class PersistentMeshCache {
     private static final Logger LOGGER = LoggerFactory.getLogger("Meshy cache");
     private static final int MAGIC = 0x4d455348;
-    private static final int VERSION = 16;
+    private static final int VERSION = 17;
     private static final long REGION_LIMIT = 64L * 1024 * 1024;
-    private static final int MAX_BYTES = 8 * 1024 * 1024;
-    
+    static final int MAX_BYTES = 8 * 1024 * 1024;
+
     private static final List<Map<Path, Region>> STRIPES = new ArrayList<>();
     static {
         for (int i = 0; i < 16; i++) STRIPES.add(new LinkedHashMap<>(16, 0.75f, true) {
@@ -73,9 +63,7 @@ public final class PersistentMeshCache {
             try {
                 final StoredChunk chunk = decode(compressed, pos, revision);
                 if (chunk != null) return chunk;
-            } catch (final IOException | RuntimeException invalid) {
-                
-            }
+            } catch (final IOException | RuntimeException _) { }
             synchronized (index) {
                 final Region region = index.get(key);
                 if (region != null) {
@@ -160,7 +148,7 @@ public final class PersistentMeshCache {
             try (final RandomAccessFile file = new RandomAccessFile(this.path.toFile(), "rw")) {
                 if (this.validEnd == 0 || this.validEnd + 48 + bytes.length > REGION_LIMIT
                         || file.length() < this.validEnd) {
-                    
+
                     this.entries.clear();
                     file.setLength(0);
                     file.writeInt(MAGIC);
@@ -210,80 +198,6 @@ public final class PersistentMeshCache {
                 }
                 this.indexed = true;
             }
-        }
-    }
-
-    private static byte[] encode(final StoredChunk chunk) throws IOException {
-        final ByteArrayOutputStream compressed = new ByteArrayOutputStream();
-        final Deflater deflater = new Deflater(1);
-        try (final DataOutputStream output = new DataOutputStream(new java.io.BufferedOutputStream(
-                new DeflaterOutputStream(compressed, deflater, 8192), 8192))) {
-            int remaining = MAX_BYTES;
-            output.writeInt(chunk.sectionCount());
-            output.writeInt(chunk.payloads().size());
-            final RegistryFriendlyByteBuf buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
-            try {
-                for (final MeshPayload payload : chunk.payloads()) {
-                    buffer.clear();
-                    MeshPayload.CODEC.encode(buffer, payload);
-                    remaining -= buffer.readableBytes();
-                    if (remaining < 0) throw new IOException("Mesh exceeds cache budget");
-                    final int length = buffer.readableBytes();
-                    output.writeInt(length);
-                    buffer.readBytes(output, length);
-                }
-            } finally {
-                buffer.release();
-            }
-        } finally {
-            deflater.end();
-        }
-        return compressed.toByteArray();
-    }
-
-    private static StoredChunk decode(final byte[] compressed, final ChunkPos pos,
-                                      final long revision) throws IOException {
-        try (final DataInputStream input = new DataInputStream(new java.io.BufferedInputStream(new InflaterInputStream(
-                new ByteArrayInputStream(compressed)), 8192))) {
-            final int sections = input.readInt();
-            final int count = input.readInt();
-            if (sections < 1 || sections > MeshPayload.MAX_SECTIONS || count < sections
-                    || count > sections * MeshPayload.MAX_PARTS) return null;
-            final List<MeshPayload> payloads = new ArrayList<>(count);
-            int total = 0, completed = 0, part = 0, area = 0, models = 0;
-            long y = 0, wireRevision = -1;
-            byte[] bytes = null;
-            for (int index = 0; index < count; index++) {
-                final int length = input.readInt();
-                if (length <= 0 || length > 256 * 1024 || length > MAX_BYTES - total) return null;
-                total += length;
-                if (bytes == null || bytes.length < length) bytes = new byte[length];
-                input.readFully(bytes, 0, length);
-                final RegistryFriendlyByteBuf buffer = new RegistryFriendlyByteBuf(
-                        Unpooled.wrappedBuffer(bytes, 0, length), RegistryAccess.EMPTY);
-                try {
-                    final MeshPayload stored = MeshPayload.CODEC.decode(buffer);
-                    if (index == 0) { y = stored.sectionY(); wireRevision = stored.revision(); }
-                    if (buffer.isReadable() || stored.chunkX() != pos.x() || stored.chunkZ() != pos.z()
-                            || stored.revision() != wireRevision || stored.sectionY() != y
-                            || stored.part() != part) return null;
-                    area += stored.faceArea();
-                    models += stored.models().size();
-                    if (area > 3 * 17 * 256 || models > 4096) return null;
-                    if (stored.last()) {
-                        completed++;
-                        y++;
-                        part = area = models = 0;
-                    }
-                    else part++;
-                    payloads.add(new MeshPayload(pos.x(), pos.z(), stored.sectionY(), revision,
-                            stored.part(), stored.last(), null, stored.quads(), stored.models(), stored.packed()));
-                } finally {
-                    buffer.release();
-                }
-            }
-            if (completed != sections || part != 0 || input.read() != -1) return null;
-            return new StoredChunk(sections, List.copyOf(payloads));
         }
     }
 

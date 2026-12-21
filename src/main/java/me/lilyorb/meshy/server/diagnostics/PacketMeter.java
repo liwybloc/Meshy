@@ -1,9 +1,11 @@
 package me.lilyorb.meshy.server.diagnostics;
 
+import me.lilyorb.meshy.network.LightPayload;
+import me.lilyorb.meshy.network.CompressedMeshPayload;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import java.util.zip.Deflater;
-import me.lilyorb.meshy.network.MeshBatchPayload;
+
 import me.lilyorb.meshy.network.MeshControlPayload;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.network.ProtocolInfo;
@@ -55,7 +57,8 @@ final class PacketMeter implements AutoCloseable {
         buffer.writeVarInt(customId);
         buffer.writeIdentifier(payload.type().id());
         switch (payload) {
-            case MeshBatchPayload batch -> MeshBatchPayload.CODEC.encode(buffer, batch);
+            case LightPayload light -> LightPayload.CODEC.encode(buffer, light);
+            case CompressedMeshPayload batch -> CompressedMeshPayload.CODEC.encode(buffer, batch);
             case MeshControlPayload control -> MeshControlPayload.CODEC.encode(buffer, control);
             default -> throw new IllegalArgumentException("Unexpected bandwidth payload");
         }
