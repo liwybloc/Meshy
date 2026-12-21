@@ -67,10 +67,7 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 java {
-    def javaVersion = JavaVersion.toVersion(targetJavaVersion)
-    if (JavaVersion.current() < javaVersion) {
-        toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)
-    }
+    toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)
     withSourcesJar()
 }
 
@@ -90,5 +87,15 @@ publishing {
     }
 
     repositories {
+    }
+}
+
+sourceSets {
+    main {
+        java.setSrcDirs([rootProject.file('common/src/main/java'), project.file('src/main/java')])
+        resources.setSrcDirs([project.file('src/main/resources')])
+    }
+    test {
+        java.setSrcDirs([rootProject.file('common/src/test/java'), project.file('src/test/java')])
     }
 }

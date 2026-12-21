@@ -1,5 +1,7 @@
 # Meshy
 
+See [dual-platform setup](STONECUTTER.md) and [current validation and known issues](MIGRATION.md) before using these builds.
+
 Meshy is a Minecraft optimization mod designed to reduce network bandwidth, client memory usage, and CPU overhead by replacing traditional chunk streaming with a hybrid mesh-based system.
 
 ## How It Works

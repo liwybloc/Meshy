@@ -4,7 +4,7 @@ build/
 logs/
 run/
 bench/
-src/test/
+common/src/test/
 versions/*/src/
 versions/*/.gradle/
 versions/*/run/

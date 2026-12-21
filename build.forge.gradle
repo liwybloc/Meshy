@@ -1,0 +1,148 @@
+plugins {
+    id 'net.neoforged.moddev.legacyforge' version '2.0.151'
+    id 'maven-publish'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = "${project.archives_base_name}-${project.minecraft_version}-forge"
+}
+
+repositories {
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = 'Modrinth'
+                url = 'https://api.modrinth.com/maven'
+            }
+        }
+        filter {
+            includeGroup 'maven.modrinth'
+        }
+    }
+
+    mavenCentral()
+}
+
+legacyForge {
+    version = "${project.minecraft_version}-${project.forge_version}"
+    validateAccessTransformers = true
+
+    runs {
+        client {
+            client()
+        }
+
+        server {
+            server()
+        }
+    }
+
+    mods {
+        meshy {
+            sourceSet sourceSets.main
+        }
+    }
+}
+
+mixin {
+    add sourceSets.main, 'meshy.refmap.json'
+    config 'meshy.mixins.json'
+}
+
+dependencies {
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+    jarJar('com.moandjiezana.toml:toml4j:0.7.2') { version { strictly '[0.7.2,0.8)'; prefer '0.7.2' } }
+    // TOML configuration support.
+    implementation 'com.moandjiezana.toml:toml4j:0.7.2'
+    additionalRuntimeClasspath('com.moandjiezana.toml:toml4j:0.7.2') { transitive = false }
+
+    // Embeddium is the Forge-side renderer API used by this project.
+    // ModDevGradle remaps Modrinth's published SRG artifacts to Mojang names.
+    modCompileOnly "maven.modrinth:sk9rgfiA:${project.embeddium_version}"
+    modRuntimeOnly "maven.modrinth:sk9rgfiA:${project.embeddium_version}"
+
+    if (providers.gradleProperty("meshyDevMods").orNull == "true") {
+        // Oculus is optional and only loaded in the development runtime.
+        modRuntimeOnly "maven.modrinth:GchcoXML:${project.oculus_version}"
+    }
+
+    testImplementation 'org.junit.jupiter:junit-jupiter-api:5.11.4'
+    testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
+}
+
+test {
+    useJUnitPlatform()
+}
+
+def targetJavaVersion = project.java_version.toInteger()
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(targetJavaVersion)
+    }
+
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = targetJavaVersion
+}
+
+jar {
+    manifest.attributes('MixinConfigs': 'meshy.mixins.json')
+    from(rootProject.file("LICENSE")) {
+        rename {
+            "${it}_${project.archives_base_name}"
+        }
+    }
+}
+
+processResources {
+    exclude 'fabric.mod.json'
+
+    inputs.property "version", project.version
+    inputs.property "minecraft_version", project.minecraft_version
+    inputs.property "forge_version", project.forge_version
+
+    filteringCharset "UTF-8"
+
+    filesMatching("META-INF/mods.toml") {
+        expand(
+                version: project.version,
+                minecraft_version: project.minecraft_version,
+                forge_version: project.forge_version
+        )
+    }
+}
+
+publishing {
+    publications {
+        create("mavenJava", MavenPublication) {
+            artifactId = base.archivesName.get()
+            from components.java
+        }
+    }
+
+    repositories {
+    }
+}
+
+sourceSets {
+    main {
+        java.setSrcDirs([rootProject.file('common/src/main/java'), project.file('src/main/java')])
+        resources.setSrcDirs([project.file('src/main/resources')])
+    }
+    test {
+        java.setSrcDirs([rootProject.file('common/src/test/java'), project.file('src/test/java')])
+    }
+}
+
+// Legacy ModDev attaches Minecraft and its libraries to the mod source set.
+// The protocol and snapshot fixtures use those same mapped types.
+sourceSets.test.compileClasspath += sourceSets.main.compileClasspath
+sourceSets.test.runtimeClasspath += sourceSets.main.runtimeClasspath
