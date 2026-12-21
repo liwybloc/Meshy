@@ -116,7 +116,7 @@ public abstract class NativeWorldRendererMixin implements SodiumRendererAccess {
     ) {
         if (this.level.getChunkSource().getChunk(pos.x(), pos.z(), false) != null) return;
         for (int sectionY = level.getMinSectionY(); sectionY <= level.getMaxSectionY(); sectionY++) {
-            if (!dirty.biomes(sectionY)) continue;
+            if (!dirty.biomes(sectionY) && !dirty.foliage(sectionY)) continue;
             cloneInvalidations.add(SectionPos.asLong(pos.x(), sectionY, pos.z()));
             SectionBiomes.forEachNeighbor(pos.x(), sectionY, pos.z(),
                     this.level.getMinSectionY(), this.level.getMaxSectionY(), rebuilds::add);

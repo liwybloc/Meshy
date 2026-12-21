@@ -1,4 +1,4 @@
-package me.lilyorb.meshy.client.render.embeddium;
+package me.lilyorb.meshy.client.render.sodium;
 
 import me.lilyorb.meshy.mesh.PackedBiomes;
 import java.util.ArrayList;
@@ -59,7 +59,7 @@ public record NativeBiomeSnapshot(List<Source> sections) {
         }
         if (rebuilds.isEmpty()) return;
         final var renderer = SodiumWorldRenderer.instanceNullable();
-        if (!(renderer instanceof final EmbeddiumRendererAccess access)) return;
+        if (!(renderer instanceof final SodiumRendererAccess access)) return;
         final var manager = access.meshy$getSectionManager();
         if (manager == null) return;
         for (final long key : rebuilds) {

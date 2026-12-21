@@ -1,4 +1,4 @@
-package me.lilyorb.meshy.client.render.embeddium;
+package me.lilyorb.meshy.client.render.sodium;
 
 import me.lilyorb.meshy.client.MeshyClient;
 import me.jellysquid.mods.sodium.client.render.chunk.RenderSection;

@@ -5,14 +5,15 @@ import java.nio.ByteOrder;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import me.lilyorb.meshy.client.render.embeddium.EmbeddiumMeshAudit;import me.lilyorb.meshy.network.MeshPayload;
+
+import me.lilyorb.meshy.network.MeshPayload;
 
 public final class SurfaceParity {
     private SurfaceParity() { }
     private record Face(int direction, int plane, int u, int v) { }
 
     public static Result compare(final int sectionY, final List<MeshPayload> pieces,
-                                 final EmbeddiumMeshAudit.NativeSectionDump nativeMesh) {
+                                 final SodiumMeshAudit.NativeSectionDump nativeMesh) {
         final Map<Face, Integer> server = new HashMap<>();
         final Map<Face, Integer> client = new HashMap<>();
         int models = 0;

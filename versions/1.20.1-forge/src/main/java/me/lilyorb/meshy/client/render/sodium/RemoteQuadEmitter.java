@@ -1,13 +1,20 @@
-package me.lilyorb.meshy.client.render.embeddium;
+package me.lilyorb.meshy.client.render.sodium;
 
+import me.jellysquid.mods.sodium.client.model.color.ColorProviderRegistry;
+import me.jellysquid.mods.sodium.client.model.quad.blender.BlendedColorProvider;
+import me.jellysquid.mods.sodium.client.world.WorldSlice;
 import me.jellysquid.mods.sodium.client.model.quad.BakedQuadView;
 import me.jellysquid.mods.sodium.client.model.quad.properties.ModelQuadOrientation;
 import me.jellysquid.mods.sodium.client.util.ModelQuadUtil;
 import org.embeddedt.embeddium.render.chunk.ChunkColorWriter;
 import me.lilyorb.meshy.network.MeshPayload;
+import me.lilyorb.meshy.mesh.ModelLight;
+import me.lilyorb.meshy.client.LeafOcclusion;
+import net.minecraft.core.SectionPos;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.chunk.DataLayer;
 import me.jellysquid.mods.sodium.client.render.chunk.compile.*;
-import me.jellysquid.mods.sodium.client.render.chunk.data.*;
-import me.jellysquid.mods.sodium.client.render.chunk.terrain.*;
 import me.jellysquid.mods.sodium.client.render.chunk.terrain.material.DefaultMaterials;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -24,6 +31,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.FluidState;
+import org.jetbrains.annotations.NotNull;
 import org.joml.Vector3f;
 
 final class RemoteQuadEmitter {
@@ -37,25 +45,32 @@ final class RemoteQuadEmitter {
             case WEST -> 0; case EAST -> 1; case DOWN -> 2;
             case UP -> 3; case NORTH -> 4; case SOUTH -> 5;
         };
-        final int light = model.light();
+        final Direction side = DIRECTIONS[direction];
+        final BlockPos pos = tintView.position;
+        final int light = tintView.leaf && !smooth ? tintView.sampleLight(pos.getX() + side.getStepX(),
+                pos.getY() + side.getStepY(), pos.getZ() + side.getStepZ(), model.light()) : model.light();
+        final int corners = light * 0x01010101;
         final var face = new MeshPayload.Quad(model.stateId(), direction, x, y, z, 1, 1,
-                light, model.biomeId(), light * 0x01010101, (int) (model.faceAo() >>> (direction * 8)) & 255);
-        emit(buffers, tintView, quad, x, y, z, face, 0, 0, smooth);
+                light, model.biomeId(), corners, (int) (model.faceAo() >>> (direction * 8)) & 255);
+        emit(buffers, tintView, quad, x, y, z, face, 0, 0, true, smooth);
     }
 
     static void emit(final ChunkBuildBuffers buffers, final RemoteTintView tintView,
                              final BakedQuad quad, final int x, final int y, final int z, final MeshPayload.Quad face,
-                             final int column, final int row, final boolean smooth) {
+                             final int column, final int row, final boolean model, final boolean smooth) {
         final var state = tintView.state;
-        final int tint = quad.isTinted() ? Minecraft.getInstance().getBlockColors()
+        final BakedQuadView baked = (BakedQuadView) (Object) quad;
+        final boolean blended = quad.isTinted() && tintView.blendLeaf(baked);
+        final int tint = !blended && quad.isTinted() ? Minecraft.getInstance().getBlockColors()
                 .getColor(state, tintView, tintView.position, quad.getTintIndex()) : -1;
         final var material = DefaultMaterials.forRenderLayer(ItemBlockRenderTypes.getChunkRenderType(state));
         final float brightness = tintView.getShade(quad.getDirection(), quad.isShade());
         final int axis = face.direction() / 2;
         final int corners = face.cornerLights();
         final int ao = face.ambientOcclusion();
+        final int extra = smooth ? tintView.leaves.contribution(x, y, z, face.direction(), model) : 0;
+        final long canopy = smooth ? tintView.canopyLight(face, model, extra) : -1L;
         final int[] raw = quad.getVertices();
-        final BakedQuadView baked = (BakedQuadView) (Object) quad;
         final var shift = state.getOffset(tintView, tintView.position);
         final var vertices = tintView.vertices;
         for (int i = 0; i < 4; i++) {
@@ -76,12 +91,22 @@ final class RemoteQuadEmitter {
                 final int sky = Math.round(interpolate(corners >>> 4 & 15, corners >>> 12 & 15,
                         corners >>> 20 & 15, corners >>> 28 & 15, u, v));
                 light = sky << 4 | block;
-                shade *= 1 - 0.2f * interpolate(ao & 3, ao >>> 2 & 3, ao >>> 4 & 3, ao >>> 6 & 3, u, v);
+                final float foliage = extra == 0 ? 0 : LeafOcclusion.blend(extra,
+                        net.minecraft.util.Mth.clamp(Float.intBitsToFloat(raw[offset + (axis + 1) % 3]), 0, 1),
+                        net.minecraft.util.Mth.clamp(Float.intBitsToFloat(raw[offset + (axis + 2) % 3]), 0, 1));
+                shade *= 1 - 0.2f * Math.min(4, foliage
+                        + interpolate(ao & 3, ao >>> 2 & 3, ao >>> 4 & 3, ao >>> 6 & 3, u, v));
             }
-            vertex.light = ModelQuadUtil.mergeBakedLight(baked.getLight(i), packedLight(withStateEmission(light, tintView)));
+            final int coords = canopy == -1L ? packedLight(withStateEmission(light, tintView))
+                    : ModelLight.packed(canopy,
+                            net.minecraft.util.Mth.clamp(Float.intBitsToFloat(raw[offset + (axis + 1) % 3]), 0, 1),
+                            net.minecraft.util.Mth.clamp(Float.intBitsToFloat(raw[offset + (axis + 2) % 3]), 0, 1));
+            vertex.light = ModelQuadUtil.mergeBakedLight(baked.getLight(i), coords);
             tintView.shades[i] = shade;
             tintView.lights[i] = vertex.light;
-            vertex.color = color(baked.getColor(i), tint, shade);
+            vertex.color = blended ? ChunkColorWriter.get().writeColor(
+                    ModelQuadUtil.mixARGBColors(tintView.leafColors[i], baked.getColor(i)), shade)
+                    : color(baked.getColor(i), tint, shade);
         }
         final var builder = buffers.get(material);
         builder.addSprite(quad.getSprite());
@@ -144,7 +169,7 @@ final class RemoteQuadEmitter {
         final float h1 = (heights >>> 8 & 255) / 255.0f;
         final float h2 = (heights >>> 16 & 255) / 255.0f;
         final float h3 = (heights >>> 24 & 255) / 255.0f;
-        final Vector3f[] corners = switch (side) {
+        return switch (side) {
             case UP -> new Vector3f[] {new Vector3f(0, h0, 0), new Vector3f(0, h1, 1),
                     new Vector3f(1, h2, 1), new Vector3f(1, h3, 0)};
             case DOWN -> new Vector3f[] {new Vector3f(0, 0, 0), new Vector3f(1, 0, 0),
@@ -158,42 +183,88 @@ final class RemoteQuadEmitter {
             case EAST -> new Vector3f[] {new Vector3f(1, 0, 0), new Vector3f(1, h3, 0),
                     new Vector3f(1, h2, 1), new Vector3f(1, 0, 1)};
         };
-        return corners;
     }
 
     static final class RemoteTintView implements BlockAndTintGetter {
         private final ClientLevel level;
+        final LeafOcclusion.Neighborhood leaves;
         private final BlockAndTintGetter colors;
+        private final ColorProviderRegistry providers;
+        private final int[] leafColors = new int[4];
+
+        private boolean blendLeaf(final BakedQuadView quad) {
+            if (!leaf || !(colors instanceof WorldSlice slice)) return false;
+            final var provider = providers.getColorProvider(state.getBlock());
+            if (!(provider instanceof BlendedColorProvider<?>)) return false;
+            provider.getColors(slice, position, state, quad, leafColors);
+            return true;
+        }
 
         private final Vertex[] ordered = new Vertex[4];
         private final float[] shades = new float[4];
         private final int[] lights = new int[4];
         private final Vertex[] vertices = Vertex.uninitializedQuad();
+        private record LightLayers(DataLayer sky, DataLayer block) {}
+        private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<LightLayers> lightLayers =
+                new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+        private final ModelLight.Sampler lightSampler = this::sampleLight;
+        private int sampleLight(final int x, final int y, final int z, final int fallback) {
+            final long key = SectionPos.asLong(x >> 4, y >> 4, z >> 4);
+            LightLayers layers = lightLayers.get(key);
+            if (layers == null) {
+                final var section = SectionPos.of(key);
+                final var engine = level.getLightEngine();
+                layers = new LightLayers(engine.getLayerListener(LightLayer.SKY).getDataLayerData(section),
+                        engine.getLayerListener(LightLayer.BLOCK).getDataLayerData(section));
+                lightLayers.put(key, layers);
+            }
+            final int sky = layers.sky() == null ? fallback >>> 4 : layers.sky().get(x & 15, y & 15, z & 15);
+            final int block = layers.block() == null ? fallback & 15 : layers.block().get(x & 15, y & 15, z & 15);
+            return sky << 4 | block;
+        }
+
         private BlockState state;
+        private boolean leaf;
+        private boolean opaqueLeaf;
+
+        boolean hiddenLeafFace(final int x, final int y, final int z, final Direction side) {
+            return leaf && leaves.hidden(x + side.getStepX(), y + side.getStepY(), z + side.getStepZ(), opaqueLeaf);
+        }
+
+        long canopyLight(final MeshPayload.Quad face, final boolean model, final int extra) {
+            if (!leaf && (model || (extra == 0 && !state.is(BlockTags.LOGS)))) return -1L;
+            return ModelLight.face(lightSampler, position.getX(), position.getY(), position.getZ(),
+                    face.direction(), face.light(), true);
+        }
         private BlockPos position;
 
-        RemoteTintView(final ClientLevel level, final BlockAndTintGetter colors) {
+        RemoteTintView(final ClientLevel level, final BlockAndTintGetter colors, final LeafOcclusion.Neighborhood leaves,
+                       final ColorProviderRegistry providers) {
+            this.providers = providers;
+            this.leaves = leaves;
             this.level = level;
             this.colors = colors;
         }
 
         void set(final BlockState state, final BlockPos position) {
             this.state = state;
+            this.leaf = state.is(BlockTags.LEAVES);
+            this.opaqueLeaf = leaf && ItemBlockRenderTypes.getChunkRenderType(state) == net.minecraft.client.renderer.RenderType.solid();
             this.position = position;
         }
 
         @Override public int getHeight() { return this.level.getHeight(); }
         @Override public int getMinBuildHeight() { return this.level.getMinBuildHeight(); }
-        @Override public BlockEntity getBlockEntity(final BlockPos pos) { return null; }
-        @Override public BlockState getBlockState(final BlockPos pos) {
+        @Override public BlockEntity getBlockEntity(final @NotNull BlockPos pos) { return null; }
+        @Override public @NotNull BlockState getBlockState(final BlockPos pos) {
             return pos.equals(this.position) ? this.state : Blocks.AIR.defaultBlockState();
         }
-        @Override public FluidState getFluidState(final BlockPos pos) { return this.getBlockState(pos).getFluidState(); }
-        @Override public LevelLightEngine getLightEngine() { return this.level.getLightEngine(); }
-        @Override public float getShade(final Direction side, final boolean shade) { return level.getShade(side, shade); }
+        @Override public @NotNull FluidState getFluidState(final @NotNull BlockPos pos) { return this.getBlockState(pos).getFluidState(); }
+        @Override public @NotNull LevelLightEngine getLightEngine() { return this.level.getLightEngine(); }
+        @Override public float getShade(final @NotNull Direction side, final boolean shade) { return level.getShade(side, shade); }
         @Override
-        public int getBlockTint(final BlockPos pos,
-                                final ColorResolver resolver) {
+        public int getBlockTint(final @NotNull BlockPos pos,
+                                final @NotNull ColorResolver resolver) {
             return this.colors.getBlockTint(pos, resolver);
         }
     }

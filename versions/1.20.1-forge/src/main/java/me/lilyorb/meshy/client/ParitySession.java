@@ -2,8 +2,8 @@ package me.lilyorb.meshy.client;
 
 import java.util.*;
 
-import me.lilyorb.meshy.client.render.embeddium.*;
-import me.lilyorb.meshy.client.render.embeddium.EmbeddiumMeshAudit.NativeSectionDump;
+import me.lilyorb.meshy.client.render.sodium.*;
+import me.lilyorb.meshy.client.render.sodium.SodiumMeshAudit.NativeSectionDump;
 import me.lilyorb.meshy.mixin.sodium.RenderSectionManagerAccessor;
 import me.lilyorb.meshy.network.*;
 import me.lilyorb.meshy.util.AuditScene;
@@ -21,7 +21,7 @@ import static me.lilyorb.meshy.client.MeshParityAudit.*;
 
 final class ParitySession {
     final MeshAuditRequestPayload request;
-    final EmbeddiumMeshAudit.CaptureBudget budget = new EmbeddiumMeshAudit.CaptureBudget(64L << 20);
+    final SodiumMeshAudit.CaptureBudget budget = new SodiumMeshAudit.CaptureBudget(64L << 20);
     final ClientLevel level;
     final long deadline = System.nanoTime() + 30_000_000_000L;
     final List<MeshPayload> pieces = new ArrayList<>();
@@ -44,7 +44,7 @@ final class ParitySession {
     void checkScene() {
         if (submitted) {
             final var renderer = SodiumWorldRenderer.instanceNullable();
-            if (renderer == null || ((EmbeddiumRendererAccess)renderer).meshy$getSectionManager() != capturedManager)
+            if (renderer == null || ((SodiumRendererAccess)renderer).meshy$getSectionManager() != capturedManager)
                 throw new IllegalStateException("Renderer changed during capture");
             final var sections = ((RenderSectionManagerAccessor)capturedManager).meshy$getRenderSections();
             for (final var entry : sources.entrySet()) {
@@ -105,7 +105,7 @@ final class ParitySession {
         final var chunk = level.getChunkSource().getChunk(x,z,false);
         final var renderer = SodiumWorldRenderer.instanceNullable();
         if (renderer == null || chunk == null) { failure = "Missing client renderer or chunk"; return; }
-        final var manager = ((EmbeddiumRendererAccess)renderer).meshy$getSectionManager();
+        final var manager = ((SodiumRendererAccess)renderer).meshy$getSectionManager();
         if (manager == null) { failure = "Missing section manager"; return; }
         if (manager.getVertexType() != me.jellysquid.mods.sodium.client.render.chunk.vertex.format.ChunkMeshFormats.COMPACT) {
             failure = "Parity requires Embeddium compact vertices";
@@ -162,7 +162,7 @@ final class ParitySession {
                     if (output.render != source) throw new IllegalStateException("Unexpected section identity");
                     if ((output instanceof RemoteMeshTask.RemoteBuildOutput) != remote)
                         throw new IllegalStateException("Unexpected renderer output type");
-                    dump = EmbeddiumMeshAudit.captureNative(output, budget);
+                    dump = SodiumMeshAudit.captureNative(output, budget);
                 } finally { output.delete(); }
                 Minecraft.getInstance().execute(() -> {
                     if (active != this) return;
@@ -178,14 +178,14 @@ final class ParitySession {
         });
     }
 
-    boolean done() {
-        return !failure.isEmpty() || submitted && nativeOutput.keySet().containsAll(required)
-                && remoteOutput.keySet().containsAll(required);
+    boolean working() {
+        return failure.isEmpty() && (!submitted || !nativeOutput.keySet().containsAll(required)
+                || !remoteOutput.keySet().containsAll(required));
     }
 
     MeshAuditResultPayload compare() {
         int checked = 0, missing = 0, mismatches = 0;
-        if (!done()) failure = "Incomplete capture at deadline";
+        if (working()) failure = "Incomplete capture at deadline";
         if (!failure.isEmpty()) details.append("Audit incomplete: ").append(failure).append('\n');
         String first = failure;
         for (final int y : required) {

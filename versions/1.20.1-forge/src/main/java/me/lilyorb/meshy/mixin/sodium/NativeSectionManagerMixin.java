@@ -1,13 +1,13 @@
 package me.lilyorb.meshy.mixin.sodium;
 
 import me.lilyorb.meshy.client.MeshyClient;
-import me.lilyorb.meshy.client.render.embeddium.NativeAuditScope;
-import me.lilyorb.meshy.client.render.embeddium.RemoteMeshTask;
+import me.lilyorb.meshy.client.render.sodium.NativeAuditScope;
+import me.lilyorb.meshy.client.render.sodium.RemoteMeshTask;
 import me.jellysquid.mods.sodium.client.render.chunk.RenderSection;
 import me.jellysquid.mods.sodium.client.render.chunk.RenderSectionManager;
 import me.jellysquid.mods.sodium.client.render.chunk.compile.tasks.ChunkBuilderMeshingTask;
 import me.jellysquid.mods.sodium.client.render.chunk.compile.ChunkBuildOutput;
-import me.lilyorb.meshy.client.render.embeddium.RemoteTaskFactory;
+import me.lilyorb.meshy.client.render.sodium.RemoteTaskFactory;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;

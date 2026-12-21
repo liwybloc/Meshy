@@ -1,4 +1,4 @@
-package me.lilyorb.meshy.client.render.embeddium;
+package me.lilyorb.meshy.client.render.sodium;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -10,8 +10,8 @@ import me.jellysquid.mods.sodium.client.render.chunk.terrain.DefaultTerrainRende
 import me.jellysquid.mods.sodium.client.render.chunk.terrain.TerrainRenderPass;
 import me.jellysquid.mods.sodium.client.render.chunk.vertex.format.impl.CompactChunkVertex;
 
-public final class EmbeddiumMeshAudit {
-    private EmbeddiumMeshAudit() { }
+public final class SodiumMeshAudit {
+    private SodiumMeshAudit() { }
 
     public static final class CaptureBudget {
         private final java.util.concurrent.atomic.AtomicLong remaining;

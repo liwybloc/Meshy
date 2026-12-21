@@ -1,7 +1,7 @@
-package me.lilyorb.meshy.client.render.embeddium;
+package me.lilyorb.meshy.client.render.sodium;
 
 import me.jellysquid.mods.sodium.client.render.chunk.RenderSectionManager;
 
-public interface EmbeddiumRendererAccess {
+public interface SodiumRendererAccess {
     RenderSectionManager meshy$getSectionManager();
 }

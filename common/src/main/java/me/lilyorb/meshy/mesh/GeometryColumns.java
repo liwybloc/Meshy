@@ -61,8 +61,8 @@ abstract class GeometryColumns<T> extends AbstractList<T> implements RandomAcces
         for (int i = 0; i < count; i++)
             writer.data[3 + (i >>> 2)] |= (long) position.applyAsInt(source.get(i)) << (i * 16);
         final int limit = budget - budget / 16;
-        if (!writer.write(source, first, 0, limit) || !writer.write(source, second, 1, limit)
-                || !writer.write(source, third, 2, limit)) return null;
+        if (writer.write(source, first, 0, limit) || writer.write(source, second, 1, limit)
+                || writer.write(source, third, 2, limit)) return null;
         return Arrays.copyOf(writer.data, writer.cursor);
     }
 
@@ -92,7 +92,7 @@ abstract class GeometryColumns<T> extends AbstractList<T> implements RandomAcces
                 int slot = (int) (mixed ^ (mixed >>> 32)) & mask;
                 int probes = 0;
                 while (slots[slot] != 0 && data[cursor + slots[slot] - 1] != value) {
-                    if (++probes == 64) return false;
+                    if (++probes == 64) return true;
                     slot = (slot + 1) & mask;
                 }
                 if (slots[slot] == 0) {
@@ -108,10 +108,10 @@ abstract class GeometryColumns<T> extends AbstractList<T> implements RandomAcces
             final int size = palette ? entries : 0;
             final int start = cursor + size;
             final int end = start + length(count, bits);
-            if (end >= budget || bits == Long.SIZE) return false;
+            if (end >= budget || bits == Long.SIZE) return true;
             data[column] = (long) cursor << 32 | size << 8 | bits;
             cursor = end;
-            if (bits == 0) return true;
+            if (bits == 0) return false;
             Arrays.fill(data, start, end, 0L);
             for (int i = 0; i < count; i++) {
                 final long value = palette ? codes[i] : field.applyAsLong(source.get(i));
@@ -120,7 +120,7 @@ abstract class GeometryColumns<T> extends AbstractList<T> implements RandomAcces
                 data[word] |= value << offset;
                 if ((offset & 63) + bits > 64) data[word + 1] |= value >>> -offset;
             }
-            return true;
+            return false;
         }
 
         private static int length(final int count, final int bits) {

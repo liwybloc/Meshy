@@ -25,6 +25,7 @@ public final class MeshyClient {
         private final int minY;
         private long geometry;
         private long biomes;
+        private long foliage;
         private byte[] edges;
 
         private Change(final boolean installed, final int minY) {
@@ -34,6 +35,7 @@ public final class MeshyClient {
 
         public boolean installed() { return installed; }
         public boolean geometry(final int y) { return (geometry & bit(y)) != 0; }
+        public boolean foliage(final int y) { return (foliage & bit(y)) != 0; }
         public boolean biomes(final int y) { return (biomes & bit(y)) != 0; }
 
         private long bit(final int y) {
@@ -53,6 +55,8 @@ public final class MeshyClient {
                 final SectionData next = after == null ? null : after.sections[i];
                 if (!authority && old == next) continue;
                 if (old != next) geometry |= 1L << i;
+                if (old != null && next != null && old.leaves().boundaryChanged(next.leaves()))
+                    foliage |= 1L << i;
                 if (authority || old == null || next == null || !Objects.equals(old.biomeIds(), next.biomeIds()))
                     biomes |= 1L << i;
                 final int mask = (old == null ? 0 : old.fluids().edges()) | (next == null ? 0 : next.fluids().edges());
@@ -103,14 +107,15 @@ public final class MeshyClient {
     public static void recordRebuildBatch(final int count) { ClientMeshMetrics.rebuilt(count); }
     public static void recordStaleOutput() { ClientMeshMetrics.stale(); }
     public record SectionData(List<MeshPayload.Quad> quads, List<MeshPayload.ModelBlock> models,
-                              FluidIndex fluids, PackedBiomes biomeIds) {
+                              FluidIndex fluids, PackedBiomes biomeIds, LeafOcclusion.Mask leaves) {
         public SectionData(final List<MeshPayload.Quad> quads, final List<MeshPayload.ModelBlock> models, final int[] biomeIds) {
             this(quads, models, biomeIds == null ? null : new PackedBiomes(biomeIds));
         }
         SectionData(final List<MeshPayload.Quad> quads, final List<MeshPayload.ModelBlock> models,
                             final PackedBiomes biomeIds) {
             this(MeshyConfig.packedQuads() ? me.lilyorb.meshy.mesh.PackedQuads.pack(quads) : quads,
-                    PackedModels.pack(models), FluidIndex.build(models, id -> !Block.stateById(id).getFluidState().isEmpty()), biomeIds);
+                    PackedModels.pack(models), FluidIndex.build(models, id -> !Block.stateById(id).getFluidState().isEmpty()), biomeIds,
+                    LeafOcclusion.Mask.build(models, id -> Block.stateById(id).is(net.minecraft.tags.BlockTags.LEAVES)));
         }
         public MeshPayload.ModelBlock fluid(final int x, final int y, final int z) {
             final int index = fluids.descriptor(SectionBiomes.index(x, y, z));

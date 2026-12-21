@@ -169,14 +169,14 @@ final class ParitySession {
         });
     }
 
-    boolean done() {
-        return !failure.isEmpty() || submitted && nativeOutput.keySet().containsAll(required)
-                && remoteOutput.keySet().containsAll(required);
+    boolean working() {
+        return failure.isEmpty() && (!submitted || !nativeOutput.keySet().containsAll(required)
+                || !remoteOutput.keySet().containsAll(required));
     }
 
     MeshAuditResultPayload compare() {
         int checked = 0, missing = 0, mismatches = 0;
-        if (!done()) failure = "Incomplete capture at deadline";
+        if (working()) failure = "Incomplete capture at deadline";
         if (!failure.isEmpty()) details.append("Audit incomplete: ").append(failure).append('\n');
         String first = failure;
         for (final int y : required) {

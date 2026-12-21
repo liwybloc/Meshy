@@ -12,6 +12,7 @@
   "client": [
     "ClientLevelAccessor",
     "ClientPacketListenerMixin",
+    "sodium.BlockRendererAccessor",
     "sodium.ChunkTrackerMixin",
     "sodium.NativeSectionManagerMixin",
     "sodium.NativeWorldRendererMixin",

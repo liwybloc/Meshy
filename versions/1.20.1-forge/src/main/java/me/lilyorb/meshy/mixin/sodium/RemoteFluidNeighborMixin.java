@@ -1,7 +1,7 @@
 package me.lilyorb.meshy.mixin.sodium;
 
 import me.lilyorb.meshy.client.MeshyClient;
-import me.lilyorb.meshy.client.render.embeddium.EmbeddiumBiomeAccess;
+import me.lilyorb.meshy.client.render.sodium.SodiumBiomeAccess;
 import me.jellysquid.mods.sodium.client.world.cloned.ChunkRenderContext;
 import me.jellysquid.mods.sodium.client.world.WorldSlice;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -17,7 +17,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = WorldSlice.class, remap = false)
-public abstract class RemoteFluidNeighborMixin implements EmbeddiumBiomeAccess {
+public abstract class RemoteFluidNeighborMixin implements SodiumBiomeAccess {
     @Shadow public abstract void copyData(ChunkRenderContext context);
 
     @Override

@@ -1,7 +1,7 @@
 package me.lilyorb.meshy.client.render.sodium;
 
 import java.util.*;
-import static me.lilyorb.meshy.client.render.embeddium.VertexParity.*;
+import static me.lilyorb.meshy.client.render.sodium.VertexParity.*;
 
 public final class TriangleCoverage {
     private TriangleCoverage() {}

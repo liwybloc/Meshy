@@ -1,10 +1,10 @@
 package me.lilyorb.meshy.mixin.sodium;
 
-import me.lilyorb.meshy.client.render.embeddium.RemoteTaskFactory;
+import me.lilyorb.meshy.client.render.sodium.RemoteTaskFactory;
 import me.lilyorb.meshy.mesh.SectionBiomes;
 import java.util.*;
 import me.lilyorb.meshy.client.MeshyClient;
-import me.lilyorb.meshy.client.render.embeddium.EmbeddiumRendererAccess;
+import me.lilyorb.meshy.client.render.sodium.SodiumRendererAccess;
 import me.jellysquid.mods.sodium.client.render.SodiumWorldRenderer;
 import me.jellysquid.mods.sodium.client.render.chunk.RenderSectionManager;
 import me.jellysquid.mods.sodium.client.render.chunk.map.ChunkTrackerHolder;
@@ -16,7 +16,7 @@ import org.spongepowered.asm.mixin.injection.*;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(value = SodiumWorldRenderer.class, remap = false)
-public abstract class NativeWorldRendererMixin implements EmbeddiumRendererAccess {
+public abstract class NativeWorldRendererMixin implements SodiumRendererAccess {
     @Shadow private RenderSectionManager renderSectionManager;
     @Shadow private ClientLevel world;
     @Unique private RenderSectionManager meshy$manager;
@@ -128,7 +128,7 @@ public abstract class NativeWorldRendererMixin implements EmbeddiumRendererAcces
     ) {
         if (this.world.getChunkSource().getChunk(pos.x, pos.z, false) != null) return;
         for (int sectionY = world.getMinSection(); sectionY <= world.getMaxSection() - 1; sectionY++) {
-            if (!dirty.biomes(sectionY)) continue;
+            if (!dirty.biomes(sectionY) && !dirty.foliage(sectionY)) continue;
             cloneInvalidations.add(SectionPos.asLong(pos.x, sectionY, pos.z));
             SectionBiomes.forEachNeighbor(pos.x, sectionY, pos.z,
                     this.world.getMinSection(), this.world.getMaxSection() - 1, rebuilds::add);

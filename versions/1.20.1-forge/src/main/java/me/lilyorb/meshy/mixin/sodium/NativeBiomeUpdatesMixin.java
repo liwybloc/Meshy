@@ -1,6 +1,6 @@
 package me.lilyorb.meshy.mixin.sodium;
 
-import me.lilyorb.meshy.client.render.embeddium.NativeBiomeSnapshot;
+import me.lilyorb.meshy.client.render.sodium.NativeBiomeSnapshot;
 import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.FriendlyByteBuf;

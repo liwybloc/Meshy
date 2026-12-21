@@ -4,6 +4,8 @@ import com.mojang.blaze3d.vertex.QuadInstance;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import me.lilyorb.meshy.client.MeshyClient;
+import me.lilyorb.meshy.client.LeafOcclusion;
+import net.minecraft.tags.BlockTags;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSection;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.*;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.tasks.ChunkBuilderMeshingTask;
@@ -48,6 +50,22 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
         this.revision = revision;
     }
 
+    private LeafOcclusion.Neighborhood leafSamples() {
+        return new LeafOcclusion.Neighborhood(data.leaves(), (dx, dy, dz) -> {
+            final var neighbor = MeshyClient.section(section.getChunkX() + dx, section.getChunkY() + dy,
+                    section.getChunkZ() + dz);
+            return neighbor == null ? null : neighbor.leaves();
+        }, this::nativeLeaf);
+    }
+
+    private boolean nativeLeaf(final int x, final int y, final int z) {
+        final int index = net.caffeinemc.mods.sodium.client.world.LevelSlice.getLocalSectionIndex(
+                (x >> 4) + 1, (y >> 4) + 1, (z >> 4) + 1);
+        final var clone = biomeContext.getSections()[index];
+        final var blocks = clone == null ? null : clone.getBlockData();
+        return blocks != null && blocks.get(x & 15, y & 15, z & 15).is(BlockTags.LEAVES);
+    }
+
     @Override
     public ChunkBuildOutput execute(final ChunkBuildContext context, final CancellationToken token) {
         if (token.isCancelled()) return null;
@@ -69,7 +87,7 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
             if (level == null) return null;
             final LevelColorCache colors = ((SodiumBiomeAccess) (Object) context.cache.getWorldSlice())
                     .meshy$prepareBiomes(this.biomeContext);
-            final RemoteTintView tintView = new RemoteTintView(level, colors);
+            final RemoteTintView tintView = new RemoteTintView(level, colors, leafSamples());
             final boolean ambientOcclusion = Minecraft.getInstance().options.ambientOcclusion().get();
             final int[] origin = new int[3];
             for (final var face : data.quads()) {
@@ -85,6 +103,7 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
                 final var modelForFace = models.get(state);
                 for (int row=0; row<face.height(); row++) for (int col=0; col<face.width(); col++) {
                     origin[u] = startU+col; origin[v] = startV+row;
+                    tintView.leaves.solid(origin[0], origin[1], origin[2]);
                     final var pos = new BlockPos(section.getOriginX()+origin[0], section.getOriginY()+origin[1], section.getOriginZ()+origin[2]);
                     random.setSeed(state.getSeed(pos));
                     tintView.set(state, pos);
@@ -92,7 +111,7 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
                     modelForFace.collectParts(random, parts);
                     for (final var part : parts) for (final var quad : part.getQuads(DIRECTIONS[face.direction()])) {
                         emit(buffers, info, collector, instance, tintView, quad, origin[0],origin[1],origin[2],
-                                face, col, row, ambientOcclusion && part.useAmbientOcclusion()
+                                face, col, row, false, ambientOcclusion && part.useAmbientOcclusion()
                                         && state.getLightEmission() == 0 && !state.emissiveRendering());
                     }
                 }
@@ -115,7 +134,11 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
                 for (final var part : parts) {
                     final boolean smooth = ambientOcclusion && part.useAmbientOcclusion()
                             && state.getLightEmission() == 0 && !state.emissiveRendering();
-                    for (final var dir : DIRECTIONS) for (final var quad : part.getQuads(dir)) emitModel(buffers,info,collector,instance,tintView,quad,x,y,z,model,smooth);
+                    for (final var dir : DIRECTIONS) {
+                        if (tintView.hiddenLeafFace(x, y, z, dir)) continue;
+                        for (final var quad : part.getQuads(dir))
+                            emitModel(buffers,info,collector,instance,tintView,quad,x,y,z,model,smooth);
+                    }
                     for (final var quad : part.getQuads(null)) emitModel(buffers,info,collector,instance,tintView,quad,x,y,z,model,smooth);
                 }
             }

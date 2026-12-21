@@ -1,7 +1,5 @@
 package me.lilyorb.meshy.client;
 
-import java.util.*;
-import me.lilyorb.meshy.client.render.sodium.*;
 import me.lilyorb.meshy.network.*;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
@@ -37,7 +35,7 @@ public final class MeshParityAudit {
             } catch (final RuntimeException ex) { s.fail("Scene check or build submission failed", ex); }
             s.ready = null;
         }
-        if (!s.done() && System.nanoTime() - s.deadline < 0) return;
+        if (s.working() && System.nanoTime() - s.deadline < 0) return;
         if (s.failure.isEmpty()) try { s.checkScene(); }
         catch (final RuntimeException ex) { s.fail("Scene changed during the audit", ex); }
         active = null;

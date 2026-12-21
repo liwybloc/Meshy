@@ -1,7 +1,5 @@
 package me.lilyorb.meshy.client;
 
-import java.util.*;
-import me.lilyorb.meshy.client.render.sodium.*;
 import me.lilyorb.meshy.network.*;
 import net.minecraft.client.Minecraft;
 import org.slf4j.Logger;
@@ -39,7 +37,7 @@ public final class MeshParityAudit {
             }
             s.ready = null;
         }
-        if (!s.done() && System.nanoTime() - s.deadline < 0) return;
+        if (s.working() && System.nanoTime() - s.deadline < 0) return;
         if (s.failure.isEmpty()) try { s.checkScene(); }
         catch (final RuntimeException ex) { s.fail("Scene changed during the audit", ex); }
         active = null;

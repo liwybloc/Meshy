@@ -1,9 +1,9 @@
-package me.lilyorb.meshy.client.render.embeddium;
+package me.lilyorb.meshy.client.render.sodium;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.*;
-import me.lilyorb.meshy.client.render.embeddium.EmbeddiumMeshAudit.NativeSectionDump;
+import me.lilyorb.meshy.client.render.sodium.SodiumMeshAudit.NativeSectionDump;
 
 import static me.lilyorb.meshy.client.render.sodium.TriangleCoverage.*;
 
