@@ -1,0 +1,30 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "me.lilyorb.meshy.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [
+    "LevelChunkMixin",
+    "MinecraftServerStorageAccessor",
+    "PlayerChunkSenderMixin",
+    "ServerChunkCacheMixin"
+  ],
+  "client": [
+    "ClientPacketListenerMixin",
+    "sodium.ChunkTrackerMixin",
+    "sodium.NativeSectionManagerMixin",
+    "sodium.NativeWorldRendererMixin",
+    "sodium.RemoteFluidNeighborMixin",
+    "sodium.RenderSectionManagerAccessor",
+    "sodium.RemoteBiomeMixin",
+    "sodium.NativeBiomeUpdatesMixin",
+    "sodium.NativeBiomeUnloadMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  },
+  "plugin": "me.lilyorb.meshy.mixin.MeshyMixinPlugin"
+}

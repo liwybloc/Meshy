@@ -5,7 +5,7 @@ logs/
 run/
 bench/
 common/src/test/
-versions/*/src/
+versions/*/src/test/
 versions/*/.gradle/
 versions/*/run/
 versions/*/build/
