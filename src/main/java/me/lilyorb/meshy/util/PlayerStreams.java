@@ -1,4 +1,4 @@
-package me.lilyorb.meshy;
+package me.lilyorb.meshy.util;
 
 import java.util.List;
 import java.util.Map;
@@ -23,10 +23,10 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
 
-final class PlayerStreams {
+public final class PlayerStreams {
     private PlayerStreams() {}
 
-    static void register() {
+    public static void register() {
         ServerLifecycleEvents.SERVER_STOPPING.register(_ -> {
             STREAMS.values().forEach(Outbound::close);
             STREAMS.clear();

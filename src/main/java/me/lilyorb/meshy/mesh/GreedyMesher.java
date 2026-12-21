@@ -39,6 +39,7 @@ public final class GreedyMesher {
                     int cursor = base + plane * normal + row * rowStep;
                     for (int column = 0; column < 16; column++, cursor += columnStep) {
                         final int before = states[cursor - normal], after = states[cursor];
+                        if (before == after) continue;
                         final boolean positive = plane > 0 && before > 0 && after == 0;
                         if (!positive && !(plane < 16 && after > 0 && before == 0)) continue;
                         occupied = true;

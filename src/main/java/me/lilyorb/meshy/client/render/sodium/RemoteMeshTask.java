@@ -75,7 +75,7 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
             for (final var face : data.quads()) {
                 if (token.isCancelled()) return null;
                 final int axis = face.direction()/2;
-                int u = (axis+1)%3;
+                final int u = (axis+1)%3;
                 final int v = (axis+2)%3;
                 origin[0] = face.x(); origin[1] = face.y(); origin[2] = face.z();
                 if ((face.direction() & 1) != 0) origin[axis]--;
@@ -100,7 +100,7 @@ public final class RemoteMeshTask extends ChunkBuilderMeshingTask {
             for (final var model : data.models()) {
                 if (token.isCancelled()) return null;
                 final int x=model.position()&15;
-                int y=model.position()>>>8;
+                final int y=model.position()>>>8;
                 final int z=model.position()>>>4&15;
                 final var state = Block.stateById(model.stateId());
                 final BlockPos pos = new BlockPos(section.getOriginX()+x,section.getOriginY()+y,section.getOriginZ()+z);

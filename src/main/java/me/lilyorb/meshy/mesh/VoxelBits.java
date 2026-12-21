@@ -61,7 +61,11 @@ public final class VoxelBits {
                 corner = diagonal >>> (side - 1);
                 int current = here >>> (side - 1);
                 int source = 0;
-                if (writing) {
+                if (writing && bits == 1) {
+                    final int at = index >>> 3;
+                    final int low = (packed[at] & 255) | ((packed[at + 1] & 255) << 8);
+                    source = side == 16 ? low : ((low | (packed[at + 2] << 16)) >>> (index & 7)) & 0x3ffff;
+                } else if (writing) {
                     for (int k = 0, j = index; k < side; k++, j += bits)
                         source |= ((packed[j >>> 3] >>> (j & 7)) & 1) << k;
                 }
@@ -99,7 +103,13 @@ public final class VoxelBits {
                     }
                 }
                 history[slot] = here = current >>> 1;
-                if (!writing) {
+                if (!writing && bits == 1) {
+                    final int at = index >>> 3;
+                    final int word = here << (index & 7);
+                    packed[at] |= (byte) word;
+                    packed[at + 1] = (byte) (word >>> 8);
+                    if (side == 18) packed[at + 2] = (byte) (word >>> 16);
+                } else if (!writing) {
                     for (int set = here; set != 0; set &= set - 1) {
                         final int j = index + Integer.numberOfTrailingZeros(set) * bits;
                         packed[j >>> 3] |= (byte) (1 << (j & 7));

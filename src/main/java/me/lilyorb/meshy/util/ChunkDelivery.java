@@ -1,10 +1,12 @@
-package me.lilyorb.meshy;
+package me.lilyorb.meshy.util;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
+
+import me.lilyorb.meshy.MeshyConfig;
 import me.lilyorb.meshy.network.CompressedMeshPayload;
 import me.lilyorb.meshy.network.MeshCapabilitiesPayload;
 import me.lilyorb.meshy.network.MeshControlPayload;
@@ -26,7 +28,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-final class ChunkDelivery {
+public final class ChunkDelivery {
     private ChunkDelivery() {}
 
     private static final Logger LOGGER = LoggerFactory.getLogger("Meshy");
@@ -35,7 +37,7 @@ final class ChunkDelivery {
     static final Map<ServerPlayer, Map<Long, Long>> READY = new WeakHashMap<>();
     private static final Map<ServerPlayer, DeferredRelights<ServerLevel>> PENDING_RELIGHTS = new WeakHashMap<>();
 
-    static void register() {
+    public static void register() {
         ServerPlayNetworking.registerGlobalReceiver(MeshReadyPayload.TYPE, (payload, context) ->
                 context.server().execute(() -> {
                     final ServerPlayer player = context.player();
@@ -173,7 +175,16 @@ final class ChunkDelivery {
 
     enum Representation { FULL, MESH }
     record SentChunk(ServerLevel level, Representation representation, long revision,
-                             long ticket, SectionDelta.Base sent) {
+                     long ticket, SectionDelta.Base sent, int exitTicks) {
+        SentChunk(final ServerLevel level, final Representation representation, final long revision,
+                  final long ticket, final SectionDelta.Base sent) {
+            this(level, representation, revision, ticket, sent, 0);
+        }
+
+        SentChunk withExitTicks(final int ticks) {
+            return new SentChunk(level, representation, revision, ticket, sent, ticks);
+        }
+
         SentChunk(final ServerLevel level, final Representation representation, final long revision) {
             this(level, representation, revision, 0, null);
         }

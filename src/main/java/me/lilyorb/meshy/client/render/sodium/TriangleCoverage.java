@@ -20,13 +20,13 @@ final class TriangleCoverage {
         boolean zero() { return (x | y | z) == 0; }
         static Direction normal(final Triangle t) {
             final Point a = t.a().point();
-            Point b = t.b().point();
+            final Point b = t.b().point();
             final Point c = t.c().point();
             final long x = b.x()-a.x();
-            long y = b.y()-a.y();
+            final long y = b.y()-a.y();
             final long z = b.z()-a.z();
             final long u = c.x()-a.x();
-            long v = c.y()-a.y();
+            final long v = c.y()-a.y();
             final long w = c.z()-a.z();
             return of(y*w-z*v, z*u-x*w, x*v-y*u);
         }
@@ -38,7 +38,7 @@ final class TriangleCoverage {
             final int u = (axis+1)%3;
             final int v = (axis+2)%3;
             final Point a = t.a().point();
-            Point b = t.b().point();
+            final Point b = t.b().point();
             final Point c = t.c().point();
             final long x = b.get(u)-a.get(u);
             final long y = b.get(v)-a.get(v);
@@ -47,7 +47,7 @@ final class TriangleCoverage {
             final long p = t.b().channel(field)-t.a().channel(field);
             final long q = t.c().channel(field)-t.a().channel(field);
             final long du = p*w-q*y;
-            long dv = x*q-z*p;
+            final long dv = x*q-z*p;
             final long det = x*w-y*z;
             final long factor = gcd(gcd(du,dv),det) * Long.signum(det);
             return new Slope(du/factor,dv/factor,det/factor);
@@ -58,7 +58,7 @@ final class TriangleCoverage {
     static void edge(final Map<Edge,Integer> map, final Triangle t, final Direction n, final Vertex a, final Vertex b,
                              final int sign, final int field, final Object slope) {
         final long x=b.point().x()-a.point().x();
-        long y=b.point().y()-a.point().y();
+        final long y=b.point().y()-a.point().y();
         final long z=b.point().z()-a.point().z();
         final int order = (x != 0 ? x : y != 0 ? y : z) > 0 ? 1 : -1;
         final Direction line=Direction.of(x*order,y*order,z*order);

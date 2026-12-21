@@ -57,9 +57,9 @@ final class PacketMeter implements AutoCloseable {
         buffer.writeVarInt(customId);
         buffer.writeIdentifier(payload.type().id());
         switch (payload) {
-            case LightPayload light -> LightPayload.CODEC.encode(buffer, light);
-            case CompressedMeshPayload batch -> CompressedMeshPayload.CODEC.encode(buffer, batch);
-            case MeshControlPayload control -> MeshControlPayload.CODEC.encode(buffer, control);
+            case final LightPayload light -> LightPayload.CODEC.encode(buffer, light);
+            case final CompressedMeshPayload batch -> CompressedMeshPayload.CODEC.encode(buffer, batch);
+            case final MeshControlPayload control -> MeshControlPayload.CODEC.encode(buffer, control);
             default -> throw new IllegalArgumentException("Unexpected bandwidth payload");
         }
         return size(buffer, threshold, deflater, scratch);

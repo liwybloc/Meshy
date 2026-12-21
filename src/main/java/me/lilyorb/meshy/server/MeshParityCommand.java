@@ -8,6 +8,7 @@ import me.lilyorb.meshy.Meshy;
 import me.lilyorb.meshy.network.MeshAuditRequestPayload;
 import me.lilyorb.meshy.network.MeshAuditMeshPayload;
 import me.lilyorb.meshy.network.MeshAuditResultPayload;
+import me.lilyorb.meshy.util.AuditScene;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -81,7 +82,7 @@ public final class MeshParityCommand {
             }
             final long scene;
             try {
-                scene = me.lilyorb.meshy.AuditScene.sample(level,pos.x(),pos.z());
+                scene = AuditScene.sample(level,pos.x(),pos.z());
             } catch (final IllegalStateException missing) {
                 PENDING.remove(player);
                 player.sendSystemMessage(Component.literal("Meshy parity needs nine loaded chunks."));

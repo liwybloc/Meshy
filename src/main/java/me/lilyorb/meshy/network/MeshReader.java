@@ -70,7 +70,12 @@ final class MeshReader {
         final boolean sharedAo = (modelHeader & 8192) != 0;
         final boolean bitmap = (modelHeader & 16384) != 0;
         final boolean localBiomes = (modelHeader & 32768) != 0;
-        final int modelCount = modelHeader & ~(8192 | 16384 | 32768);
+        final boolean gaps = (modelHeader & MODEL_GAPS) != 0;
+        final boolean sharedLight = (modelHeader & MODEL_SHARED_LIGHT) != 0;
+        final boolean noFlags = (modelHeader & MODEL_NO_FLAGS) != 0;
+        final int modelCount = modelHeader & ~(8192 | 16384 | 32768 | MODEL_GAPS | MODEL_SHARED_LIGHT | MODEL_NO_FLAGS);
+        if ((gaps || sharedLight || noFlags) && modelCount < 8 || gaps && (bitmap || modelCount >= 256))
+            throw new IllegalArgumentException("Invalid compact models");
         if (bitmap && modelCount < 256 || localBiomes && (part != 0 || modelCount == 0))
             throw new IllegalArgumentException("Invalid model modes");
         if (sharedAo && modelCount < 128) throw new IllegalArgumentException("Invalid AO grid");
@@ -83,8 +88,9 @@ final class MeshReader {
         if (sharedAo) buffer.readBytes(grid);
         final int base = buffer.readerIndex();
         int previousXZ = 0;
-        final int attributes = base + (bitmap ? 512 : modelCount * 2);
-        buffer.skipBytes(attributes - base + modelCount * 2);
+        final int attributes = base + (bitmap ? 512 : gaps ? 0 : modelCount * 2);
+        final int flagsStart = attributes + (sharedLight ? 1 : modelCount);
+        buffer.skipBytes(flagsStart - base + (noFlags ? 0 : modelCount));
         int cursor = 0;
         final int modelStart = skipPacked(buffer, modelCount, bits);
         final List<ModelBlock> models = modelCount == 0 ? List.of() : new ArrayList<>(modelCount);
@@ -94,13 +100,18 @@ final class MeshReader {
                 cursor = nextPosition(buffer, base, cursor);
                 if (cursor == 4096) throw new IllegalArgumentException("Short model map");
                 position = cursor++;
+            } else if (gaps) {
+                final int gap = buffer.readVarInt();
+                if (gap < 0 || gap >= 4096 - cursor) throw new IllegalArgumentException("Invalid model gap");
+                position = cursor + gap;
+                cursor = position + 1;
             } else {
                 previousXZ = (previousXZ + buffer.getUnsignedByte(base + i)) & 255;
                 position = previousXZ | buffer.getUnsignedByte(base + modelCount + i) << 8;
             }
             if (position >= 4096) throw new IllegalArgumentException("Invalid position");
-            final int light = buffer.getUnsignedByte(attributes + i);
-            final int flags = buffer.getUnsignedByte(attributes + modelCount + i);
+            final int light = buffer.getUnsignedByte(attributes + (sharedLight ? 0 : i));
+            final int flags = noFlags ? 0 : buffer.getUnsignedByte(flagsStart + i);
             final int state = paletteSize == 1 ? 0 : bits == 0 ? buffer.readVarInt() : readPacked(buffer, modelStart, bits, i);
             if (state < 0 || state >= paletteSize || (flags & 192) == 128)
                 throw new IllegalArgumentException("Invalid model descriptor");

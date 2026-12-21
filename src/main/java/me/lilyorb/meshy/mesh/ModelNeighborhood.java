@@ -31,7 +31,8 @@ public final class ModelNeighborhood {
         final int origin = center(pos);
         int value = 0;
         for (int i = 0; i < OFFSETS.length; i++) {
-            if (halo[origin + OFFSETS[i]] != 0) value |= 1 << i;
+            final int neighbor = halo[origin + OFFSETS[i]];
+            value |= ((neighbor | -neighbor) >>> 31) << i;
         }
         return value;
     }

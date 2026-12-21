@@ -1,6 +1,6 @@
 package me.lilyorb.meshy.server.diagnostics;
 
-import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import me.lilyorb.meshy.server.HandoffEvent;
 import java.util.List;
 import java.util.function.Consumer;
 import me.lilyorb.meshy.Meshy;
@@ -14,7 +14,6 @@ import me.lilyorb.meshy.server.diagnostics.PacketMeter.Size;
 import me.lilyorb.meshy.util.network.MeshBatch;
 import me.lilyorb.meshy.util.network.MeshBatchCodec;
 import me.lilyorb.meshy.util.network.MeshCompressionContext;
-import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundLightUpdatePacket;
@@ -44,10 +43,6 @@ public final class BandwidthDebug {
     }
 
     public static void register() { BandwidthCommands.register(); }
-
-    static LiteralArgumentBuilder<CommandSourceStack> command() {
-        return BandwidthCommands.command();
-    }
 
     public static void remember(final java.util.concurrent.CompletableFuture<?> job, final int minimumY,
                                 final SectionSnapshot[] snapshots) {
@@ -98,6 +93,12 @@ public final class BandwidthDebug {
         if (active == null) return;
         active.total.invalidated(cause.ordinal());
         active.window.invalidated(cause.ordinal());
+    }
+
+    public static void handoff(final HandoffEvent event) {
+        if (active == null) return;
+        active.total.handoff(event);
+        active.window.handoff(event);
     }
 
     public static void job() {

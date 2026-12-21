@@ -1,13 +1,17 @@
-package me.lilyorb.meshy;
+package me.lilyorb.meshy.util;
 
+import me.lilyorb.meshy.server.HandoffEvent;
+import me.lilyorb.meshy.server.NearRange;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import me.lilyorb.meshy.ChunkDelivery.Representation;
-import me.lilyorb.meshy.ChunkDelivery.SentChunk;
-import me.lilyorb.meshy.MeshJobs.WorldMeshes;
+
+import me.lilyorb.meshy.MeshyConfig;
+import me.lilyorb.meshy.util.ChunkDelivery.Representation;
+import me.lilyorb.meshy.util.ChunkDelivery.SentChunk;
+import me.lilyorb.meshy.util.MeshJobs.WorldMeshes;
 import me.lilyorb.meshy.network.MeshControlPayload;
 import me.lilyorb.meshy.server.MeshGeneration.PreparedChunk;
 import me.lilyorb.meshy.server.SectionDelta;
@@ -20,12 +24,12 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
 
-final class ChunkTransitions {
+public final class ChunkTransitions {
     private ChunkTransitions() {}
 
     private static long nextTicket;
 
-    static void tick(final MinecraftServer server) {
+    public static void tick(final MinecraftServer server) {
         for (final ServerPlayer player : server.getPlayerList().getPlayers()) PlayerStreams.flushMeshes(player);
         BandwidthDebug.tick();
         MeshJobs.applyLightChanges();
@@ -73,9 +77,19 @@ final class ChunkTransitions {
                 iterator.remove();
                 continue;
             }
-            final boolean nearby = me.lilyorb.meshy.server.NearRange.full(
-                    x - center.x(), z - center.z(), localX, localZ);
-            if (nearby && current.representation() == Representation.FULL && current.ticket() == 0) continue;
+            final int dx = x - center.x(), dz = z - center.z();
+            if (current.representation() == Representation.FULL && current.ticket() == 0) {
+                final int prior = current.exitTicks();
+                final int next = NearRange.advanceExit(prior, dx, dz, localX, localZ);
+                if (prior != next) {
+                    if (next == 1) BandwidthDebug.handoff(HandoffEvent.HELD);
+                    if (next == 0 && prior < NearRange.DEMOTE) BandwidthDebug.handoff(HandoffEvent.RETURNED);
+                    entry.setValue(current.withExitTicks(next));
+                }
+                if (next == NearRange.DEMOTE) updateRemote(player, level, ChunkPos.unpack(key), entry, world);
+                continue;
+            }
+            final boolean nearby = NearRange.full(dx, dz, localX, localZ);
             if (!nearby && current.representation() == Representation.MESH
                     && current.revision() == world.revisions.currentTracked(key)) continue;
             final ChunkPos pos = ChunkPos.unpack(key);
@@ -96,10 +110,12 @@ final class ChunkTransitions {
                 PlayerStreams.sendFull(player, level, chunk);
                 StreamingMetrics.fullSent();
                 StreamingMetrics.promotion();
+                BandwidthDebug.handoff(HandoffEvent.PROMOTED);
                 PlayerStreams.sendControl(player, mcp);
                 entry.setValue(new SentChunk(level, Representation.FULL, -1));
             }
         } else if (current.ticket() > 0) {
+            BandwidthDebug.handoff(HandoffEvent.CANCELLED);
             PlayerStreams.sendControl(player, mcp);
             final Map<Long, Long> ready = ChunkDelivery.READY.get(player);
             if (ready != null) ready.remove(pos.pack());
@@ -128,6 +144,7 @@ final class ChunkTransitions {
             if (current.representation() == Representation.MESH || waiting) {
                 if (!waiting) {
                     PlayerStreams.sendFull(player, level, chunk);
+                    BandwidthDebug.handoff(HandoffEvent.RECOVERY);
                     StreamingMetrics.fullSent();
                 }
                 ChunkDelivery.sendUnload(player, pos, current);
@@ -175,6 +192,7 @@ final class ChunkTransitions {
         BandwidthDebug.forget(forget);
         BandwidthDebug.light(PlayerStreams.sendLight(player, level, pos, false));
         StreamingMetrics.demotion();
+        BandwidthDebug.handoff(HandoffEvent.DEMOTED);
         ChunkDelivery.READY.get(player).remove(pos.pack());
     }
 }

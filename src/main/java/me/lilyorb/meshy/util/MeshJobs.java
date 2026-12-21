@@ -1,4 +1,4 @@
-package me.lilyorb.meshy;
+package me.lilyorb.meshy.util;
 
 import java.nio.file.Path;
 import java.util.HashSet;
@@ -12,6 +12,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+
+import me.lilyorb.meshy.MeshyConfig;
 import me.lilyorb.meshy.network.MeshPayload;
 import me.lilyorb.meshy.server.MeshGeneration.PreparedChunk;
 import me.lilyorb.meshy.server.MeshGeneration.SectionSnapshot;
@@ -33,7 +35,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-final class MeshJobs {
+public final class MeshJobs {
     private MeshJobs() {}
 
     private static final Logger LOGGER = LoggerFactory.getLogger("Meshy");
@@ -44,7 +46,7 @@ final class MeshJobs {
     private static ThreadPoolExecutor workers;
     private static long snapshotNanos;
 
-    static void register() {
+    public static void register() {
         ServerChunkEvents.CHUNK_LOAD.register((level, chunk, _) -> neighborsChanged(level, chunk.getPos(), Cause.LOAD));
         ServerChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> neighborsChanged(level, chunk.getPos(), Cause.UNLOAD));
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {

@@ -1,5 +1,6 @@
 package me.lilyorb.meshy.server.diagnostics;
 
+import me.lilyorb.meshy.server.HandoffEvent;
 import me.lilyorb.meshy.util.network.MeshBatch;
 import java.util.Locale;
 import me.lilyorb.meshy.server.diagnostics.PacketMeter.Size;
@@ -26,6 +27,10 @@ final class BandwidthStats {
     private Size extra = Size.ZERO;
     private final long[] breakdown = new long[Extra.values().length];
     private long failures;
+    private final long[] handoffs = new long[HandoffEvent.values().length];
+
+    void handoff(final HandoffEvent event) { handoffs[event.ordinal()]++; }
+
     private final long[] invalidations = new long[4];
     private long dirty, jobs, checked, collected, suppressed, suppressedCollected, changed, replacements;
 
@@ -153,6 +158,7 @@ final class BandwidthStats {
                         + "All remote · %,d quads, %,d models, %,d mixed biome sections · raw envelopes %,d B, light %,d B%n"
                         + "All mesh streams · %,d envelopes · %,d B serialized groups → %,d B zlib → %,d B framed · %.2f ms deflate%n"
                         + "Additional traffic · %,d B (refresh %,d, handoff %,d, full %,d, light %,d, control %,d)%n"
+                        + "Range · %,d holds, %,d quick returns, %,d promotions, %,d cancelled, %,d demotions, %,d recovery full%n"
                         + "Tracked invalidations · block %,d, light %,d, load %,d, unload %,d · jobs submitted %,d%n"
                         + "Refresh decisions · %,d checked (%,d collected), %,d suppressed (%,d collected), %,d sections sent, %,d full replacements%n"
                         + "Tracked total · %,d B · %.2f KiB/s · initial %.2f vs %.2f KiB/s all full",
@@ -171,6 +177,9 @@ final class BandwidthStats {
                 envelopes, original, compressed, framed, compressionNanos / 1e6, extra.framed(),
                 breakdown[Extra.REFRESH.ordinal()], breakdown[Extra.HANDOFF.ordinal()], breakdown[Extra.FULL.ordinal()],
                 breakdown[Extra.LIGHT.ordinal()], breakdown[Extra.CONTROL.ordinal()],
+                handoffs[HandoffEvent.HELD.ordinal()], handoffs[HandoffEvent.RETURNED.ordinal()],
+                handoffs[HandoffEvent.PROMOTED.ordinal()], handoffs[HandoffEvent.CANCELLED.ordinal()],
+                handoffs[HandoffEvent.DEMOTED.ordinal()], handoffs[HandoffEvent.RECOVERY.ordinal()],
                 invalidations[0], invalidations[1], invalidations[2], invalidations[3], jobs,
                 checked, collected, suppressed, suppressedCollected, changed, replacements,
                 total().framed(), total().framed() / (1024 * seconds), sent.framed() / (1024 * seconds),

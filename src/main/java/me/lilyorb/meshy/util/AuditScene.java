@@ -1,4 +1,4 @@
-package me.lilyorb.meshy;
+package me.lilyorb.meshy.util;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;

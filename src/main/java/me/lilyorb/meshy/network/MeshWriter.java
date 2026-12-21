@@ -83,14 +83,18 @@ final class MeshWriter {
             if (sharedBiome < 0) buffer.writeVarInt(q.biomeId());
             if (q.cornerLights() != q.light() * 0x01010101) buffer.writeInt(q.cornerLights());
         }
-        boolean bitmap = payload.models().size() >= 256;
+        boolean ordered = true;
+        boolean fluids = false;
+        int commonLight = payload.models().isEmpty() ? -1 : payload.models().getFirst().light();
         boolean localBiomes = payload.part() == 0 && !payload.models().isEmpty() && payload.mixedBiomes();
         int lastPosition = -1;
         int[] masks = null;
         int modelIndex = 0;
         for (final ModelBlock m : payload.models()) {
             validate(m);
-            if (m.position() <= lastPosition) bitmap = false;
+            if (m.position() <= lastPosition) ordered = false;
+            if (m.light() != commonLight) commonLight = -1;
+            if (m.fluidFaces() != 0) fluids = true;
             lastPosition = m.position();
             if (localBiomes && payload.biome(m.position()) != m.biomeId()) localBiomes = false;
             final int original = m.faceAo() == 0 ? 0 : OcclusionCode.pack(m.faceAo());
@@ -102,7 +106,13 @@ final class MeshWriter {
             modelIndex++;
         }
         final byte[] grid = ModelNeighborhood.encode(payload.models(), masks);
-        buffer.writeVarInt(payload.models().size() | (grid == null ? 0 : 8192)
+        final int count = payload.models().size();
+        final boolean bitmap = ordered && count >= 256;
+        final boolean gaps = ordered && !bitmap && count >= 8;
+        final boolean sharedLight = count >= 8 && commonLight >= 0;
+        final boolean noFlags = count >= 8 && !fluids && (masks == null || grid != null);
+        buffer.writeVarInt(count | (gaps ? MODEL_GAPS : 0) | (sharedLight ? MODEL_SHARED_LIGHT : 0)
+                | (noFlags ? MODEL_NO_FLAGS : 0) | (grid == null ? 0 : 8192)
                 | (bitmap ? 16384 : 0) | (localBiomes ? 32768 : 0));
         if (localBiomes && !inherit) payload.writeBiomes(buffer);
         int modelBiome = payload.models().isEmpty() ? -1 : payload.models().getFirst().biomeId();
@@ -113,7 +123,7 @@ final class MeshWriter {
             final byte[] positions = new byte[512];
             for (final ModelBlock m : payload.models()) positions[m.position() >>> 3] |= (byte) (1 << (m.position() & 7));
             buffer.writeBytes(positions);
-        } else {
+        } else if (!gaps) {
             int previousXZ = 0;
             for (final ModelBlock m : payload.models()) {
                 buffer.writeByte(m.position() - previousXZ);
@@ -121,15 +131,21 @@ final class MeshWriter {
             }
             for (final ModelBlock m : payload.models()) buffer.writeByte(m.position() >>> 8);
         }
-        for (final ModelBlock m : payload.models()) buffer.writeByte(m.light());
+        if (sharedLight) buffer.writeByte(commonLight);
+        else for (final ModelBlock m : payload.models()) buffer.writeByte(m.light());
         modelIndex = 0;
-        for (final ModelBlock m : payload.models()) {
+        if (!noFlags) for (final ModelBlock m : payload.models()) {
             final int mask = grid != null || masks == null ? 0 : masks[modelIndex++];
             buffer.writeByte(m.fluidFaces() | (mask == 0 ? 0 : mask < 0 ? 64 : 192));
         }
         modelIndex = 0;
         if (bits != 0) writePacked(buffer, payload.models(), palette, bits, ModelBlock::stateId);
+        int next = 0;
         for (final ModelBlock m : payload.models()) {
+            if (gaps) {
+                buffer.writeVarInt(m.position() - next);
+                next = m.position() + 1;
+            }
             if (bits == 0 && stateCount != 1) buffer.writeVarInt(palette.get(m.stateId()));
             if (!localBiomes && modelBiome < 0) buffer.writeVarInt(m.biomeId());
             if (m.fluidFaces() != 0) buffer.writeInt(m.fluidHeights());

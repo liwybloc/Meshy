@@ -5,6 +5,7 @@ import me.lilyorb.meshy.client.render.sodium.*;
 import me.lilyorb.meshy.client.render.sodium.SodiumMeshAudit.NativeSectionDump;
 import me.lilyorb.meshy.mixin.sodium.RenderSectionManagerAccessor;
 import me.lilyorb.meshy.network.*;
+import me.lilyorb.meshy.util.AuditScene;
 import me.lilyorb.meshy.util.network.MeshBatch;
 import me.lilyorb.meshy.util.network.MeshDigest;
 import net.caffeinemc.mods.sodium.client.render.SodiumWorldRenderer;
@@ -55,7 +56,7 @@ final class ParitySession {
         ambientOcclusion = ao;
         blendRadius = radius;
         details.append("AO=").append(ao).append(" biome blend radius=").append(radius).append('\n');
-        final long observed = me.lilyorb.meshy.AuditScene.sample(level,request.chunkX(),request.chunkZ());
+        final long observed = AuditScene.sample(level,request.chunkX(),request.chunkZ());
         details.append("Scene fingerprint ").append(Long.toUnsignedString(observed,16)).append('\n');
         if (observed != request.scene()) throw new IllegalStateException("Native and server inputs differ");
     }

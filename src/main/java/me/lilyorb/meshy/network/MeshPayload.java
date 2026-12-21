@@ -16,6 +16,9 @@ public record MeshPayload(int chunkX, int chunkZ, int sectionY, long revision, i
     public static final Type<MeshPayload> TYPE = new Type<>(Identifier.fromNamespaceAndPath("meshy", "chunk_mesh"));
     public static final StreamCodec<RegistryFriendlyByteBuf, MeshPayload> CODEC =
             StreamCodec.of((buffer, payload) -> payload.write(buffer), MeshPayload::read);
+    static final int MODEL_GAPS = 1 << 16;
+    static final int MODEL_SHARED_LIGHT = 1 << 17;
+    static final int MODEL_NO_FLAGS = 1 << 18;
     static final int[] EMPTY_PALETTE = new int[0];
     public static final int MAX_QUADS = 4096;
 

@@ -9,8 +9,8 @@ public final class FluidSamples {
         if (!usesDiagonal(a,b)) diagonal = -1;
         if (center >= 1 || a >= 1 || b >= 1 || diagonal >= 1) return 1;
         final int wc = weight(center);
-        int wa = weight(a);
-        int wb = weight(b);
+        final int wa = weight(a);
+        final int wb = weight(b);
         final int wd = weight(diagonal);
         final int count = wc + wa + wb + wd;
         return count == 0 ? 0 : (diagonal * wd + a * wa + b * wb + center * wc) / count;

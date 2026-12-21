@@ -18,13 +18,14 @@ public final class SurfaceSeed {
     private final byte[] solid;
     private final int[] palette;
     private final byte[] indices;
+    private final boolean runs;
 
     private final int[] predictions;
     private final int lightFormat;
     private final byte[] lights;
     private final byte[] fallback;
 
-    private SurfaceSeed(final SectionSnapshot source, final byte[] solid, final int[] palette, final byte[] indices,
+    private SurfaceSeed(final SectionSnapshot source, final byte[] solid, final int[] palette, final MaterialStream materials,
                         final int lightFormat, final byte[] lights, final byte[] fallback) {
         this.lightFormat = lightFormat;
         this.lights = lights;
@@ -37,7 +38,8 @@ public final class SurfaceSeed {
         final byte[] spatial = VoxelBits.encode(solid,18,1);
         this.solid = spatial == null || spatial.length > 512 ? solid : spatial;
         this.palette = palette;
-        this.indices = indices;
+        this.indices = materials.bytes();
+        this.runs = materials.runs();
     }
 
     private static int width(final int count) {
@@ -70,18 +72,7 @@ public final class SurfaceSeed {
         final int[] palette = new int[states.size()];
         for (int i=0; i<palette.length; i++) palette[i] = states.getInt(i);
         final int bits = width(palette.length);
-        final byte[] packed = new byte[(bits * visible + 7) >>> 3];
-        int available = 0, word = 0, cursor = 0;
-        for (int i = 0; i < visible; i++) {
-            word |= codes[i] << available;
-            available += bits;
-            while (available >= 8) {
-                packed[cursor++] = (byte) word;
-                word >>>= 8;
-                available -= 8;
-            }
-        }
-        if (available > 0) packed[cursor] = (byte) word;
+        final MaterialStream packed = MaterialStream.encode(codes, visible, bits);
         final short[] light = source.lightHalo();
         if (light.length != N) return null;
         boolean constant = true;
@@ -133,7 +124,7 @@ public final class SurfaceSeed {
     public void write(final RegistryFriendlyByteBuf buffer) {
         buffer.writeVarInt(solid.length);
         buffer.writeBytes(solid);
-        buffer.writeVarInt(palette.length);
+        buffer.writeVarInt(palette.length | (runs ? 8192 : 0));
         for (final int id : palette) buffer.writeVarInt(id);
         buffer.writeBytes(indices);
     }
@@ -171,26 +162,25 @@ public final class SurfaceSeed {
             final int value = b.readUnsignedShort();
             if (value > 256) throw new IllegalArgumentException("Bad constant light");
             Arrays.fill(light, (short) (value-1));
-        } else if (format == 4 || format == 5) {
-            final byte[] mask = coverage(halo);
-            final int shared = format == 5 ? b.readUnsignedByte() : -1;
-            for (int i = 0; i < N; i++) {
-                final boolean valid = (mask[i >>> 3] & (1 << (i & 7))) != 0;
-                light[i] = (short) (!valid ? -1 : shared >= 0 ? shared : b.readUnsignedByte());
-            }
-        } else if (format == 0 || format == 3) {
+        } else if (format == 0 || format == 3 || format == 4 || format == 5) {
+            final byte[] mask = format >= 4 ? coverage(halo) : null;
             final int start = b.readerIndex();
-            b.skipBytes(N / 8);
-            final int shared = format == 3 ? b.readUnsignedByte() : -1;
-            for (int i=0; i<N; i++) {
-                final int bit = b.getUnsignedByte(start + (i >>> 3)) >>> (i & 7);
-                light[i] = (short) ((bit & 1) == 0 ? -1 : shared >= 0 ? shared : b.readUnsignedByte());
+            if (mask == null) b.skipBytes(N / 8);
+            final int shared = format == 3 || format == 5 ? b.readUnsignedByte() : -1;
+            Arrays.fill(light, (short) -1);
+            for (int i = 0; i < N / 8; i++) {
+                int bits = mask == null ? b.getUnsignedByte(start + i) : mask[i] & 255;
+                while (bits != 0) {
+                    final int cell = (i << 3) + Integer.numberOfTrailingZeros(bits);
+                    light[cell] = (short) (shared >= 0 ? shared : b.readUnsignedByte());
+                    bits &= bits - 1;
+                }
             }
         } else throw new IllegalArgumentException("Bad surface lighting");
         final int mode = b.readUnsignedByte();
         if (mode > 1) throw new IllegalArgumentException("Bad light fallback");
         final byte[] fallback = mode == 1 ? new byte[4096] : null;
-        if (fallback != null) for (int i = 0; i < fallback.length; i++) fallback[i] = (byte) b.readUnsignedByte();
+        if (fallback != null) b.readBytes(fallback);
         return SectionSnapshot.captured(halo, light, biomes, List.of(), fallback);
     }
 
@@ -206,7 +196,10 @@ public final class SurfaceSeed {
             final int word = occupancy[i >>> 3] & 255;
             for (int j = 0; j < 8; j++) halo[i+j] = word >>> j & 1;
         }
-        final int count = buffer.readVarInt();
+        final int header = buffer.readVarInt();
+        final boolean runs = (header & 8192) != 0;
+        final int count = header & ~8192;
+        if (runs && count < 2) throw new IllegalArgumentException("Invalid material mode");
         if (count < 1 || count > 4096 || count > buffer.readableBytes())
             throw new IllegalArgumentException("Invalid surface palette");
         final int[] palette = new int[count];
@@ -215,10 +208,23 @@ public final class SurfaceSeed {
             if (palette[i] <= 0) throw new IllegalArgumentException("Invalid exposed state");
         }
         final int bits = width(count), mask = (1 << bits) - 1;
-        int word = 0, available = 0, visible = 0;
+        int word = 0, available = 0, visible = 0, left = 0, repeated = 0;
         for (int cell = 0; cell < 4096; cell++) {
             final int at = index(cell);
             if (halo[at] == 0 || notExposed(halo, at)) continue;
+            if (runs) {
+                if (left == 0) {
+                    final int token = buffer.readVarInt();
+                    left = (token >>> bits) + 1;
+                    final int entry = token & mask;
+                    if (entry >= count || left > 4096 - visible) throw new IllegalArgumentException("Bad material run");
+                    repeated = palette[entry];
+                }
+                halo[at] = repeated;
+                left--;
+                visible++;
+                continue;
+            }
             while (available < bits) {
                 word |= buffer.readUnsignedByte() << available;
                 available += 8;
@@ -230,7 +236,7 @@ public final class SurfaceSeed {
             available -= bits;
             visible++;
         }
-        if (word != 0 || visible < count) throw new IllegalArgumentException("Noncanonical surface tail");
+        if (left != 0 || word != 0 || visible < count) throw new IllegalArgumentException("Noncanonical surface tail");
         return halo;
     }
 }

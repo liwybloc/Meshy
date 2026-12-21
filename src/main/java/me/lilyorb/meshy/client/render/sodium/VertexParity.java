@@ -4,6 +4,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.*;
 import me.lilyorb.meshy.client.render.sodium.SodiumMeshAudit.NativeSectionDump;
+import org.jspecify.annotations.NonNull;
+
 import static me.lilyorb.meshy.client.render.sodium.TriangleCoverage.*;
 
 public final class VertexParity {
@@ -24,7 +26,7 @@ public final class VertexParity {
                 default -> throw new IllegalArgumentException();
             };
         }
-        @Override public String toString() {
+        @Override public @NonNull String toString() {
             return "(" + point.local(0) + "," + point.local(1) + "," + point.local(2)
                     + ") rgba=" + Integer.toHexString(color) + " uv=" + channel(4) + "/" + channel(5)
                     + " bias=" + channel(6) + "/" + channel(7) + " block=" + channel(8)
