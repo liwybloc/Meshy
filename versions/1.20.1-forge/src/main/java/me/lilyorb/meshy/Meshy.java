@@ -37,7 +37,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 @Mod("meshy")
 public final class Meshy {
 
-    private static final String PROTOCOL = "27";
+    private static final String PROTOCOL = Integer.toString(MeshCapabilitiesPayload.PROTOCOL);
 
     @SuppressWarnings("removal")
     public static final SimpleChannel CHANNEL =

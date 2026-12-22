@@ -1,10 +1,9 @@
 package me.lilyorb.meshy.util;
 
 import java.nio.file.Path;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
+import java.util.function.LongConsumer;
 import java.util.WeakHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -18,6 +17,7 @@ import me.lilyorb.meshy.network.MeshPayload;
 import me.lilyorb.meshy.server.MeshGeneration.PreparedChunk;
 import me.lilyorb.meshy.server.MeshGeneration.SectionSnapshot;
 import me.lilyorb.meshy.server.MeshGeneration;
+import me.lilyorb.meshy.server.LightInbox;
 import me.lilyorb.meshy.server.MeshParityCommand;
 import me.lilyorb.meshy.server.QueuedMeshJob;
 import me.lilyorb.meshy.server.StreamingMetrics;
@@ -26,6 +26,7 @@ import me.lilyorb.meshy.server.diagnostics.BandwidthDebug.Cause;
 import me.lilyorb.meshy.server.diagnostics.BandwidthDebug;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
@@ -42,11 +43,16 @@ public final class MeshJobs {
     private static final int CACHE_LIMIT = 256;
     private static final long SNAPSHOT_BUDGET_NANOS = 2_000_000;
     static final Map<ServerLevel, WorldMeshes> WORLDS = new WeakHashMap<>();
-    private static final Map<ServerLevel, Set<Long>> LIGHT_DIRTY = new ConcurrentHashMap<>();
+    private static final Map<ServerLevel, LightInbox> LIGHT_DIRTY = new ConcurrentHashMap<>();
     private static ThreadPoolExecutor workers;
     private static long snapshotNanos;
 
     public static void register() {
+        ServerLevelEvents.UNLOAD.register((_, level) -> {
+            LIGHT_DIRTY.remove(level);
+            final WorldMeshes world = WORLDS.remove(level);
+            if (world != null) world.cache.values().forEach(entry -> entry.future().cancel(false));
+        });
         ServerChunkEvents.CHUNK_LOAD.register((level, chunk, _) -> neighborsChanged(level, chunk.getPos(), Cause.LOAD));
         ServerChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> neighborsChanged(level, chunk.getPos(), Cause.UNLOAD));
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
@@ -102,27 +108,31 @@ public final class MeshJobs {
     }
 
     public static void lightChanged(final ServerLevel level, final SectionPos section) {
-        final long key = ChunkPos.pack(section.x(), section.z());
-        LIGHT_DIRTY.compute(level, (_, dirty) -> {
-            if (dirty == null) dirty = new HashSet<>();
-            dirty.add(key);
-            return dirty;
+        final LightInbox inbox = LIGHT_DIRTY.get(level);
+        if (inbox != null) inbox.add(ChunkPos.pack(section.x(), section.z()));
+    }
+
+    static WorldMeshes world(final ServerLevel level) {
+        return WORLDS.computeIfAbsent(level, key -> {
+            LIGHT_DIRTY.put(key, new LightInbox());
+            return new WorldMeshes();
         });
     }
 
     static void applyLightChanges() {
-        for (final ServerLevel level : LIGHT_DIRTY.keySet()) {
-            final Set<Long> dirty = LIGHT_DIRTY.remove(level);
-            final WorldMeshes world = WORLDS.get(level);
-            if (dirty == null || world == null) continue;
-            final Set<Long> affected = new HashSet<>();
-            for (final long key : dirty) {
-                final ChunkPos pos = ChunkPos.unpack(key);
-                for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
-                    affected.add(ChunkPos.pack(pos.x() + dx, pos.z() + dz));
-                }
+        for (final var entry : LIGHT_DIRTY.entrySet()) {
+            final LightInbox.Batch dirty = entry.getValue().drain();
+            if (dirty == null) continue;
+            final WorldMeshes world = WORLDS.get(entry.getKey());
+            if (world == null) continue;
+            if (dirty.all()) {
+                for (final long key : world.revisions.keys()) world.invalidate(key, Cause.LIGHT);
+                continue;
             }
-            for (final long key : affected) world.invalidate(key, Cause.LIGHT);
+            final LongConsumer invalidate = key -> world.invalidate(key, Cause.LIGHT);
+            for (final long key : dirty.columns()) {
+                LightInbox.affected(invalidate, ChunkPos.getX(key), ChunkPos.getZ(key));
+            }
         }
     }
 
@@ -142,17 +152,17 @@ public final class MeshJobs {
                                                              final boolean audit) {
         final ThreadPoolExecutor executor = workers;
         if (executor == null || chunk.getSections().length > MeshPayload.MAX_SECTIONS) return null;
-        final WorldMeshes world = WORLDS.computeIfAbsent(level, ignored -> new WorldMeshes());
+        final WorldMeshes world = world(level);
         final long key = chunk.getPos().pack();
-        final long revision = world.revisions.observe(key);
         final CacheEntry existing = world.cache.get(key);
-        if (existing != null && existing.revision() == revision) return existing.future();
+        if (existing != null && existing.revision() == world.revision(key)) return existing.future();
         if (existing != null) {
             world.cache.remove(key);
             existing.future().cancel(false);
         }
         if (executor.getQueue().remainingCapacity() == 0
                 || !audit && snapshotNanos >= SNAPSHOT_BUDGET_NANOS) return null;
+        final long revision = world.revisions.observe(key);
         final long snapshotStart = System.nanoTime();
         final SectionSnapshot[] snapshot = MeshGeneration.snapshot(level, chunk);
         final long elapsed = System.nanoTime() - snapshotStart;
@@ -221,7 +231,8 @@ public final class MeshJobs {
         }
 
         private void invalidate(final long key, final Cause cause) {
-            if (this.revisions.invalidate(key)) BandwidthDebug.invalidated(cause);
+            if (!this.revisions.invalidate(key)) return;
+            BandwidthDebug.invalidated(cause);
             final CacheEntry stale = this.cache.remove(key);
             if (stale != null) stale.future().cancel(false);
         }

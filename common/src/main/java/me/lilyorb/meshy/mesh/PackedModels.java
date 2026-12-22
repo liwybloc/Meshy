@@ -43,6 +43,16 @@ public final class PackedModels extends AbstractList<ModelBlock> implements Rand
         return data == null ? new PackedModels(models) : new Compact(data, models.size());
     }
 
+    public static long stateAndLight(final List<ModelBlock> models, final int index) {
+        Objects.checkIndex(index, models.size());
+        if (models instanceof final Compact compact)
+            return compact.field(0, index) >>> 20 << 8 | (compact.field(1, index) & 255);
+        if (models instanceof final PackedModels fixed)
+            return fixed.words[3 * index] >>> 32 << 8 | (fixed.words[3 * index + 2] & 255);
+        final ModelBlock model = models.get(index);
+        return Integer.toUnsignedLong(model.stateId()) << 8 | model.light();
+    }
+
     private static final class Compact extends GeometryColumns<ModelBlock> {
         private Compact(final long[] data, final int count) {
             super(data, count);

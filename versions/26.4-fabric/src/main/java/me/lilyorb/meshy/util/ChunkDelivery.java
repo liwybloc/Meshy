@@ -16,6 +16,7 @@ import me.lilyorb.meshy.server.DeferredRelights;
 import me.lilyorb.meshy.server.MeshGeneration.PreparedChunk;
 import me.lilyorb.meshy.server.SectionDelta;
 import me.lilyorb.meshy.server.StreamingMetrics;
+import me.lilyorb.meshy.server.TrackingScan;
 import me.lilyorb.meshy.server.diagnostics.BandwidthDebug;
 import me.lilyorb.meshy.util.network.MeshBatch;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -33,7 +34,7 @@ public final class ChunkDelivery {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("Meshy");
     static final Map<ServerPlayer, Map<Long, SentChunk>> SENT = new WeakHashMap<>();
-    private static final Map<ServerPlayer, Boolean> CAPABLE = new WeakHashMap<>();
+    static final Map<ServerPlayer, TrackingScan> CAPABLE = new WeakHashMap<>();
     static final Map<ServerPlayer, Map<Long, Long>> READY = new WeakHashMap<>();
     private static final Map<ServerPlayer, DeferredRelights<ServerLevel>> PENDING_RELIGHTS = new WeakHashMap<>();
 
@@ -45,7 +46,8 @@ public final class ChunkDelivery {
                     final SentChunk current = SENT.getOrDefault(player, Map.of()).get(key);
                     if (current != null && current.level() == player.level() && current.representation() == Representation.FULL
                             && current.ticket() == payload.ticket() && current.revision() == payload.revision()) {
-                        READY.computeIfAbsent(player, ignored -> new HashMap<>()).put(key, payload.ticket());
+                        final var previous = READY.computeIfAbsent(player, ignored -> new HashMap<>()).put(key, payload.ticket());
+                        if (previous == null || previous.longValue() != payload.ticket()) CAPABLE.get(player).wake();
                     }
                 }));
         ServerPlayNetworking.registerGlobalReceiver(MeshCapabilitiesPayload.TYPE, (payload, context) ->
@@ -53,7 +55,7 @@ public final class ChunkDelivery {
                     if (!MeshyConfig.enabled("streaming") || payload.protocol() != MeshCapabilitiesPayload.PROTOCOL
                             || !payload.rendererAvailable()) return;
                     final ServerPlayer player = context.player();
-                    if (CAPABLE.putIfAbsent(player, true) != null) return;
+                    if (CAPABLE.putIfAbsent(player, new TrackingScan()) != null) return;
                     LOGGER.debug("Enabled Meshy protocol {} for {}", MeshCapabilitiesPayload.PROTOCOL,
                             player.getName().getString());
                     final Map<Long, SentChunk> chunks = SENT.computeIfAbsent(player, ignored -> new HashMap<>());
@@ -106,6 +108,7 @@ public final class ChunkDelivery {
 
     public static boolean sendChunkData(final ServerPlayer player, final ServerLevel level, final LevelChunk chunk) {
         if (disabled(player)) return false;
+        CAPABLE.get(player).wake();
         final ChunkPos pos = chunk.getPos();
         final Map<Long, SentChunk> chunks = SENT.computeIfAbsent(player, ignored -> new HashMap<>());
         final var ready = READY.get(player);

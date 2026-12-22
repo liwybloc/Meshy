@@ -95,6 +95,31 @@ public final class PackedBiomes {
         return variation == 0 || a == b ? single(firstId) : field;
     }
 
+    private static PackedBiomes decodeTwoBits(final int[] entries, final int cells, final IntSupplier readByte) {
+        final long lanes = 0x5555555555555555L;
+        final int firstByte = readByte.getAsInt();
+        final int firstIndex = firstByte & 3;
+        if (firstIndex >= entries.length) throw new IllegalArgumentException("Invalid biome palette index");
+        final var result = new PackedBiomes(cells, 2, entries.clone(), entries[firstIndex]);
+        final long repeated = lanes * firstIndex;
+        long variation = 0;
+        for (int i = 0; i < result.words.length; i++) {
+            long word = i == 0 ? firstByte : readByte.getAsInt();
+            for (int shift = 8; shift < 64; shift += 8) word |= (long) readByte.getAsInt() << shift;
+            if (entries.length == 3 && (word & (word >>> 1) & lanes) != 0)
+                throw new IllegalArgumentException("Invalid biome palette index");
+            result.words[i] = word;
+            variation |= word ^ repeated;
+        }
+        return variation == 0 ? single(result.first) : result;
+    }
+
+    private static boolean distinct(final int[] entries) {
+        for (int i = 1; i < entries.length; i++)
+            for (int j = 0; j < i; j++) if (entries[i] == entries[j]) return false;
+        return true;
+    }
+
     public static PackedBiomes decode(final int[] entries, final boolean repeated, final IntSupplier readByte) {
         if (entries.length == 0 || entries.length > (repeated ? 256 : 4096))
             throw new IllegalArgumentException("Invalid palette length");
@@ -105,6 +130,7 @@ public final class PackedBiomes {
         for (final int id : entries) max |= id;
         final int direct = Math.max(1, Integer.SIZE - Integer.numberOfLeadingZeros(max));
         final boolean usePalette = entries.length < 512 && indexed * cells + entries.length * 32 < direct * cells;
+        if (indexed == 2 && usePalette && distinct(entries)) return decodeTwoBits(entries, cells, readByte);
         final int mask = (1 << indexed) - 1;
         int accumulator = 0;
         int available = 0;
@@ -187,7 +213,7 @@ public final class PackedBiomes {
     }
 
     public PackedBiomes forTransport() {
-        if (palette == null || repeatedLayers() || bits > 3 || transport != null) return this;
+        if (palette == null || repeatedLayers() || bits != 1 || transport != null) return this;
         final byte[] data = new byte[words.length * 8];
         for (int i = 0; i < data.length; i++) data[i] = (byte) (words[i >>> 3] >>> ((i & 7) * 8));
         final byte[] encoded = VoxelBits.encode(data,16,bits);

@@ -2,6 +2,8 @@ package me.lilyorb.meshy.util;
 
 import me.lilyorb.meshy.server.HandoffEvent;
 import me.lilyorb.meshy.server.NearRange;
+import me.lilyorb.meshy.server.TrackingScan;
+import net.minecraft.server.level.ChunkTrackingView;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
@@ -57,7 +59,13 @@ public final class ChunkTransitions {
         final ChunkPos center = player.chunkPosition();
         final double localX = player.getX() - center.x() * 16.0;
         final double localZ = player.getZ() - center.z() * 16.0;
-        final WorldMeshes world = MeshJobs.WORLDS.computeIfAbsent(level, ignored -> new WorldMeshes());
+        final WorldMeshes world = MeshJobs.world(level);
+        final TrackingScan scan = ChunkDelivery.CAPABLE.get(player);
+        if (!(view instanceof ChunkTrackingView.Positioned)) scan.wake();
+        if (!scan.begin(world, view, world.revisions.changes(), center.pack(), localX, localZ)) {
+            ChunkDelivery.finishDrops(player, chunks);
+            return;
+        }
         final Iterator<Map.Entry<Long, SentChunk>> iterator = chunks.entrySet().iterator();
         while (iterator.hasNext()) {
             final Map.Entry<Long, SentChunk> entry = iterator.next();
@@ -86,21 +94,22 @@ public final class ChunkTransitions {
                     if (next == 0 && prior < NearRange.DEMOTE) BandwidthDebug.handoff(HandoffEvent.RETURNED);
                     entry.setValue(current.withExitTicks(next));
                 }
-                if (next == NearRange.DEMOTE) updateRemote(player, level, ChunkPos.unpack(key), entry, world);
+                if (next == NearRange.DEMOTE) updateRemote(player, level, ChunkPos.unpack(key), entry, world, scan);
+                else if (next > 0) scan.wake();
                 continue;
             }
             final boolean nearby = NearRange.full(dx, dz, localX, localZ);
             if (!nearby && current.representation() == Representation.MESH
                     && current.revision() == world.revisions.currentTracked(key)) continue;
             final ChunkPos pos = ChunkPos.unpack(key);
-            if (nearby) promote(player, level, pos, entry);
-            else updateRemote(player, level, pos, entry, world);
+            if (nearby) promote(player, level, pos, entry, scan);
+            else updateRemote(player, level, pos, entry, world, scan);
         }
         ChunkDelivery.finishDrops(player, chunks);
     }
 
     private static void promote(final ServerPlayer player, final ServerLevel level, final ChunkPos pos,
-                                final Map.Entry<Long, SentChunk> entry) {
+                                final Map.Entry<Long, SentChunk> entry, final TrackingScan scan) {
         final SentChunk current = entry.getValue();
         final MeshControlPayload mcp = new MeshControlPayload(
                 pos.x(), pos.z(), current.revision(), true, 0);
@@ -113,7 +122,7 @@ public final class ChunkTransitions {
                 BandwidthDebug.handoff(HandoffEvent.PROMOTED);
                 PlayerStreams.sendControl(player, mcp);
                 entry.setValue(new SentChunk(level, Representation.FULL, -1));
-            }
+            } else scan.wake();
         } else if (current.ticket() > 0) {
             BandwidthDebug.handoff(HandoffEvent.CANCELLED);
             PlayerStreams.sendControl(player, mcp);
@@ -124,7 +133,8 @@ public final class ChunkTransitions {
     }
 
     private static void updateRemote(final ServerPlayer player, final ServerLevel level, final ChunkPos pos,
-                                     final Map.Entry<Long, SentChunk> entry, final WorldMeshes world) {
+                                     final Map.Entry<Long, SentChunk> entry, final WorldMeshes world,
+                                     final TrackingScan scan) {
         final SentChunk current = entry.getValue();
         final boolean waiting = current.ticket() != 0;
         if (waiting) {
@@ -137,9 +147,16 @@ public final class ChunkTransitions {
             }
         }
         final LevelChunk chunk = level.getChunkSource().getChunkNow(pos.x(), pos.z());
-        if (chunk == null) return;
+        if (chunk == null) {
+            scan.wake();
+            return;
+        }
+        if (chunk.getSections().length > me.lilyorb.meshy.network.MeshPayload.MAX_SECTIONS) return;
         final CompletableFuture<PreparedChunk> job = MeshJobs.request(level, chunk);
-        if (job == null || !job.isDone()) return;
+        if (job == null || !job.isDone()) {
+            scan.wake();
+            return;
+        }
         if (job.isCompletedExceptionally()) {
             if (current.representation() == Representation.MESH || waiting) {
                 if (!waiting) {
@@ -154,7 +171,10 @@ public final class ChunkTransitions {
             return;
         }
         final PreparedChunk prepared = job.getNow(null);
-        if (prepared == null || prepared.revision() != world.revision(pos.pack())) return;
+        if (prepared == null || prepared.revision() != world.revision(pos.pack())) {
+            scan.wake();
+            return;
+        }
         final boolean begin = current.representation() == Representation.FULL && !waiting;
         final boolean compare = !begin && current.sent() != null && MeshyConfig.enabled("section_deltas");
         final PreparedChunk previous = compare ? current.sent().get() : null;
@@ -164,7 +184,7 @@ public final class ChunkTransitions {
                 delta.sections(), delta.base() == -1);
         final long ticket = begin ? ++nextTicket : 0;
         if (delta.sections() != 0) {
-            BandwidthDebug.updates(PlayerStreams.sendMesh(player, pos, delta, ticket), begin || waiting);
+            PlayerStreams.sendMesh(player, pos, delta, ticket, job, begin || waiting);
         }
         if (waiting) finishDemotion(player, level, pos);
         entry.setValue(new SentChunk(level, begin ? Representation.FULL : Representation.MESH,

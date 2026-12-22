@@ -10,6 +10,7 @@ public final class MeshCompressionContext implements AutoCloseable {
 
     private static final int WINDOW_SIZE = 32768;
     private static final int BUFFER_SIZE = 8192;
+    private static final int COMPRESSION_LEVEL = 4;
     static final int MAX_UNCOMPRESSED = CompressedMeshPayload.MAX_UNCOMPRESSED;
     static final int MAX_COMPRESSED = CompressedMeshPayload.MAX_COMPRESSED;
 
@@ -72,7 +73,7 @@ public final class MeshCompressionContext implements AutoCloseable {
     public static final class Deflate implements AutoCloseable {
 
         private final MeshCompressionContext ctx = new MeshCompressionContext();
-        private final Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, false);
+        private final Deflater deflater = new Deflater(COMPRESSION_LEVEL, false);
         private final byte[] buffer = new byte[BUFFER_SIZE];
 
         private boolean closed;

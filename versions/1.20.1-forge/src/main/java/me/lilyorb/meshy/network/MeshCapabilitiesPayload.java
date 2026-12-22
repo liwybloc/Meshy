@@ -3,7 +3,7 @@ package me.lilyorb.meshy.network;
 import me.lilyorb.meshy.Meshy.Codec;
 
 public record MeshCapabilitiesPayload(int protocol, boolean rendererAvailable) {
-    public static final int PROTOCOL = 27;
+    public static final int PROTOCOL = 28;
     public static final Codec<MeshCapabilitiesPayload> CODEC =
             new Codec<>((buffer, payload) -> {
                 buffer.writeVarInt(payload.protocol);

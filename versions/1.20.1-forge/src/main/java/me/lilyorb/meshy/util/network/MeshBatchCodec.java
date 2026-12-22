@@ -161,6 +161,7 @@ public final class MeshBatchCodec {
         int budget = MeshBatch.LIMIT - 32;
         int expectedY = 0;
         PackedBiomes previous = null;
+        SurfaceSeed.Decoder surfaces = null;
         for (int i = 0; i < count; i++) {
             final int encoded = b.readVarInt();
             final int y = expectedY + ((encoded >>> 1) ^ -(encoded & 1));
@@ -176,11 +177,13 @@ public final class MeshBatchCodec {
                 final int span = (faces + MeshPayload.MAX_QUADS - 1) / MeshPayload.MAX_QUADS;
                 if (faces < SurfaceSeed.MIN_FACES || faces > 3 * 17 * 256 || span > count-i || budget < faces * 20)
                     throw new IllegalArgumentException("Invalid surface span");
-                final int[] halo = (flags & 64) == 0 ? null : SurfaceSeed.readHalo(b);
+                if (surfaces == null) surfaces = new SurfaceSeed.Decoder();
+                final int[] halo = (flags & 64) == 0 ? null : surfaces.readSolids(b);
                 final var attributes = MeshPayload.readBody(b,x,z,y,revision,0,true,inherit ? previous : null,halo);
                 if (!attributes.quads().isEmpty()) throw new IllegalArgumentException("Duplicate geometry");
                 previous = attributes.packed();
-                final var snapshot = SurfaceSeed.readLight(b, previous.unpack(), halo == null ? SurfaceSeed.readHalo(b) : halo);
+                if (halo == null) surfaces.readSolids(b);
+                final var snapshot = surfaces.section(b, previous);
                 final var restored = MeshGeneration.restoreFaces(snapshot, faces);
                 for (int k = 0; k < span; k++) {
                     final int from = k * MeshPayload.MAX_QUADS;

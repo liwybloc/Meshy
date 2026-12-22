@@ -6,13 +6,28 @@ import java.util.function.IntPredicate;
 import me.lilyorb.meshy.network.MeshPayload.ModelBlock;
 
 public final class FluidIndex {
-    private static final FluidIndex EMPTY = new FluidIndex(null, 0, null);
+    private static final FluidIndex EMPTY = new FluidIndex(null, 0, null, 0, 0);
     private final short[] offsets;
     private final int edges;
+    private final int range;
+    private final int first;
     private final int[] sparse;
+    private static final ThreadLocal<Scratch> LOCAL = ThreadLocal.withInitial(Scratch::new);
+
+    private static final class Scratch {
+        private final int[] keys = new int[4096];
+        private boolean busy;
+    }
+
+    private static final int DIRECT_MASK = -1;
+    private static final int RANK_MASK = -2;
+    private static final int MASK_WORDS = 4096 / Integer.SIZE;
     private static final int SPARSE_LIMIT = 2048;
 
-    private FluidIndex(final short[] offsets, final int edges, final int[] sparse) {
+    private FluidIndex(final short[] offsets, final int edges, final int[] sparse,
+                       final int range, final int first) {
+        this.range = range;
+        this.first = first;
         this.sparse = sparse;
         this.offsets = offsets;
         this.edges = edges;
@@ -20,9 +35,22 @@ public final class FluidIndex {
 
     public static FluidIndex build(final List<ModelBlock> models, final IntPredicate isFluid) {
         if (models.size() > 4096) throw new IllegalArgumentException("Too many models");
-        short[] offsets = null;
-        int[] sparse = null;
+        if (models.isEmpty()) return EMPTY;
+        final Scratch shared = LOCAL.get();
+        final Scratch scratch = shared.busy ? new Scratch() : shared;
+        scratch.busy = true;
+        try {
+            return collect(models, isFluid, scratch.keys);
+        } finally {
+            scratch.busy = false;
+        }
+    }
+
+    private static FluidIndex collect(final List<ModelBlock> models, final IntPredicate isFluid, final int[] keys) {
+        boolean ordered = true;
         int count = 0;
+        int start = 0;
+        int first = 0;
         int edges = 0;
         int previous = 0;
         boolean fluid = false;
@@ -35,34 +63,74 @@ public final class FluidIndex {
             if (!fluid) continue;
             final int p = m.position();
             if ((p & ~4095) != 0) throw new IllegalArgumentException("Invalid fluid position");
-            if (count == SPARSE_LIMIT) {
-                offsets = new short[4096];
-                for (final int key : sparse) offsets[key >>> 12] = (short) ((key & 4095) + 1);
-                sparse = null;
+            if (count == 0) {
+                start = p;
+                first = i;
             }
-            if (offsets != null) offsets[p] = (short) (i + 1);
-            else {
-                if (sparse == null) sparse = new int[Math.min(16, models.size())];
-                if (count == sparse.length) sparse = Arrays.copyOf(sparse, Math.min(SPARSE_LIMIT, count * 2));
-                sparse[count] = p << 12 | i;
-            }
-            count++;
+            final int key = p << 12 | i;
+            if (count > 0 && (keys[count - 1] >>> 12) >= p) ordered = false;
+            keys[count++] = key;
             if ((p & 15) == 0) edges |= 1;
             if ((p & 15) == 15) edges |= 2;
             if ((p & 240) == 0) edges |= 4;
             if ((p & 240) == 240) edges |= 8;
         }
         if (count == 0) return EMPTY;
-        if (offsets != null) return new FluidIndex(offsets, edges, null);
-        if (sparse.length != count) sparse = Arrays.copyOf(sparse, count);
-        Arrays.sort(sparse);
-        return new FluidIndex(null, edges, sparse);
+        if (ordered) {
+            final boolean sequential = (keys[count - 1] & 4095) == first + count - 1;
+            if (sequential && (keys[count - 1] >>> 12) == start + count - 1)
+                return new FluidIndex(null, edges, null, count << 12 | start, first);
+            if (sequential && count > MASK_WORDS * 2) {
+                final int[] ranked = new int[MASK_WORDS * 2];
+                for (int i = 0; i < count; i++) {
+                    final int p = keys[i] >>> 12;
+                    final int word = p >>> 5;
+                    if (ranked[word] == 0) ranked[MASK_WORDS + word] = first + i;
+                    ranked[word] |= 1 << p;
+                }
+                return new FluidIndex(null, edges, ranked, RANK_MASK, 0);
+            }
+            if (count > MASK_WORDS && aligned(keys, count, first - start)) {
+                final int[] mask = new int[MASK_WORDS];
+                for (int i = 0; i < count; i++) {
+                    final int p = keys[i] >>> 12;
+                    mask[p >>> 5] |= 1 << p;
+                }
+                return new FluidIndex(null, edges, mask, DIRECT_MASK, first - start);
+            }
+        }
+        if (count > SPARSE_LIMIT) {
+            final short[] offsets = new short[4096];
+            for (int i = 0; i < count; i++) offsets[keys[i] >>> 12] = (short) ((keys[i] & 4095) + 1);
+            return new FluidIndex(offsets, edges, null, 0, 0);
+        }
+        final int[] sparse = Arrays.copyOf(keys, count);
+        if (!ordered) Arrays.sort(sparse);
+        return new FluidIndex(null, edges, sparse, 0, 0);
+    }
+
+    private static boolean aligned(final int[] keys, final int count, final int offset) {
+        for (int i = 0; i < count; i++) {
+            if ((keys[i] & 4095) != (keys[i] >>> 12) + offset) return false;
+        }
+        return true;
     }
 
     public int descriptor(final int position) {
         if ((position & ~4095) != 0) return -1;
         if (offsets != null) return offsets[position] - 1;
-        if (sparse == null) return -1;
+        if (sparse == null) {
+            final int offset = position - (range & 4095);
+            return offset < 0 || offset >= range >>> 12 ? -1 : first + offset;
+        }
+        if (range < 0) {
+            final int word = position >>> 5;
+            final int bit = 1 << position;
+            final int occupied = sparse[word];
+            if ((occupied & bit) == 0) return -1;
+            if (range == DIRECT_MASK) return first + position;
+            return sparse[word + MASK_WORDS] + Integer.bitCount(occupied & (bit - 1));
+        }
         final int limit = (position + 1) << 12;
         int lo = 0;
         int hi = sparse.length;

@@ -68,19 +68,23 @@ final class SnapshotNeighbors {
                     : side == Direction.EAST && (pos.getX() & 15) == 15 ? east
                     : side == Direction.NORTH && (pos.getZ() & 15) == 0 ? north
                     : side == Direction.SOUTH && (pos.getZ() & 15) == 15 ? south : center;
-            if (chunk != null && chunk.getBlockState(adjacent).getFluidState().getType()
-                    != fluid.getType()) visible |= 1 << direction;
+            if (chunk == null) continue;
+            final BlockState neighbor = chunk.getBlockState(adjacent);
+            if (fluid.getType().isSame(neighbor.getFluidState().getType())) continue;
+            if (side != Direction.UP && neighbor.isSolidRender(chunk, adjacent)) continue;
+            visible |= 1 << direction;
         }
         return visible;
     }
 
-    static int fluidHeights(final LevelChunk[] neighborhood, final ChunkPos origin, final BlockPos pos, final FluidState fluid) {
-        final float center = fluidSample(neighborhood,origin,pos,fluid);
+    static int fluidHeights(final LevelChunk[] neighborhood, final ChunkPos origin, final BlockPos pos,
+                            final FluidState fluid, final BlockPos.MutableBlockPos scratch) {
+        final float center = fluidSample(neighborhood, origin, scratch.set(pos), fluid);
         if (center >= 1) return -1;
-        final float west = fluidSample(neighborhood,origin,pos.offset(-1,0,0),fluid);
-        final float east = fluidSample(neighborhood,origin,pos.offset(1,0,0),fluid);
-        final float north = fluidSample(neighborhood,origin,pos.offset(0,0,-1),fluid);
-        final float south = fluidSample(neighborhood,origin,pos.offset(0,0,1),fluid);
+        final float west = fluidSample(neighborhood, origin, scratch.setWithOffset(pos, -1, 0, 0), fluid);
+        final float east = fluidSample(neighborhood, origin, scratch.setWithOffset(pos, 1, 0, 0), fluid);
+        final float north = fluidSample(neighborhood, origin, scratch.setWithOffset(pos, 0, 0, -1), fluid);
+        final float south = fluidSample(neighborhood, origin, scratch.setWithOffset(pos, 0, 0, 1), fluid);
         int packed = 0;
         for (int corner = 0; corner < 4; corner++) {
             final int dx = corner < 2 ? -1 : 1;
@@ -88,19 +92,19 @@ final class SnapshotNeighbors {
             final float a = dx < 0 ? west : east;
             final float b = dz < 0 ? north : south;
             final float diagonal = FluidSamples.usesDiagonal(a,b) && a < 1 && b < 1
-                    ? fluidSample(neighborhood,origin,pos.offset(dx,0,dz),fluid) : -1;
+                    ? fluidSample(neighborhood, origin, scratch.setWithOffset(pos, dx, 0, dz), fluid) : -1;
             packed |= FluidSamples.encode(FluidSamples.height(center,a,b,diagonal)) << (corner * 8);
         }
         return packed;
     }
 
-    private static float fluidSample(final LevelChunk[] neighborhood, final ChunkPos origin, final BlockPos pos, final FluidState fluid) {
+    private static float fluidSample(final LevelChunk[] neighborhood, final ChunkPos origin, final BlockPos.MutableBlockPos pos, final FluidState fluid) {
         final LevelChunk chunk = neighborAt(neighborhood, origin, pos);
         if (chunk == null) return fluid.getOwnHeight();
         final BlockState state = chunk.getBlockState(pos);
         final FluidState sample = state.getFluidState();
-        if (sample.getType() == fluid.getType()) {
-            return chunk.getBlockState(pos.above()).getFluidState().getType() == fluid.getType()
+        if (fluid.getType().isSame(sample.getType())) {
+            return fluid.getType().isSame(chunk.getBlockState(pos.move(Direction.UP)).getFluidState().getType())
                     ? 1 : sample.getOwnHeight();
         }
         return state.isSolid() ? -1 : 0;

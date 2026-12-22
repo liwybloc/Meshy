@@ -2,7 +2,8 @@ package me.lilyorb.meshy.mixin.sodium;
 
 import me.lilyorb.meshy.client.render.sodium.RemoteTaskFactory;
 import me.lilyorb.meshy.mesh.SectionBiomes;
-import java.util.*;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import me.lilyorb.meshy.client.MeshyClient;
 import me.lilyorb.meshy.client.render.sodium.SodiumRendererAccess;
 import me.jellysquid.mods.sodium.client.render.SodiumWorldRenderer;
@@ -50,9 +51,9 @@ public abstract class NativeWorldRendererMixin implements SodiumRendererAccess {
         if (changes.isEmpty()) return;
         final var tracker = ChunkTrackerHolder.get(world);
         final var storage = ((RenderSectionManagerAccessor) (Object) renderSectionManager).meshy$getRenderSections();
-        final Set<Long> rebuilds = new HashSet<>();
-        final Set<Long> biomeRebuilds = new HashSet<>();
-        final Set<Long> cloneInvalidations = new HashSet<>();
+        final LongSet rebuilds = new LongOpenHashSet();
+        final LongSet biomeRebuilds = new LongOpenHashSet();
+        final LongSet cloneInvalidations = new LongOpenHashSet();
         for (final var change : changes.entrySet()) {
             final ChunkPos pos = change.getKey();
             final var dirty = change.getValue();
@@ -85,8 +86,9 @@ public abstract class NativeWorldRendererMixin implements SodiumRendererAccess {
         }
 
         final var factory = (RemoteTaskFactory) renderSectionManager;
-        for (final long key : cloneInvalidations) factory.meshy$invalidateClone(key);
-        for (final long key : biomeRebuilds) {
+        for (final var it = cloneInvalidations.iterator(); it.hasNext();) factory.meshy$invalidateClone(it.nextLong());
+        for (final var it = biomeRebuilds.iterator(); it.hasNext();) {
+            final long key = it.nextLong();
             final int x = SectionPos.x(key);
             final int y = SectionPos.y(key);
             final int z = SectionPos.z(key);
@@ -97,13 +99,15 @@ public abstract class NativeWorldRendererMixin implements SodiumRendererAccess {
                 rebuilds.add(key);
         }
         MeshyClient.recordRebuildBatch(rebuilds.size());
-        for (final long key : rebuilds) renderSectionManager.scheduleRebuild(SectionPos.x(key),
-                SectionPos.y(key), SectionPos.z(key), false);
+        for (final var it = rebuilds.iterator(); it.hasNext();) {
+            final long key = it.nextLong();
+            renderSectionManager.scheduleRebuild(SectionPos.x(key), SectionPos.y(key), SectionPos.z(key), false);
+        }
         for (final ChunkPos pos : changes.keySet()) MeshyClient.scheduled(pos);
     }
 
     @Unique
-    private void meshy$refreshFluidNeighbors(final ChunkPos pos, final MeshyClient.Change dirty, final Set<Long> rebuilds) {
+    private void meshy$refreshFluidNeighbors(final ChunkPos pos, final MeshyClient.Change dirty, final LongSet rebuilds) {
         for (int y = world.getMinSection(); y <= world.getMaxSection() - 1; y++) {
             final int mask = dirty.edges(y);
             if (mask == 0) continue;
@@ -124,7 +128,7 @@ public abstract class NativeWorldRendererMixin implements SodiumRendererAccess {
     private void meshy$refreshBiomeNeighbors(
             final ChunkPos pos,
             final MeshyClient.Change dirty,
-            final Set<Long> rebuilds, final Set<Long> cloneInvalidations
+            final LongSet rebuilds, final LongSet cloneInvalidations
     ) {
         if (this.world.getChunkSource().getChunk(pos.x, pos.z, false) != null) return;
         for (int sectionY = world.getMinSection(); sectionY <= world.getMaxSection() - 1; sectionY++) {

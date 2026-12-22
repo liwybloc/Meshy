@@ -7,6 +7,15 @@ public final class GreedyMesher {
     public static final int EXTENT = 18;
     public static final int INPUT_SIZE = EXTENT * EXTENT * EXTENT;
 
+    private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
+
+    private static final class Scratch {
+        private final long[] mask = new long[256];
+        private final int[] active = new int[16];
+        private final int[] position = new int[3];
+        private boolean inUse;
+    }
+
     private GreedyMesher() {
     }
 
@@ -25,8 +34,30 @@ public final class GreedyMesher {
         if (states.length != INPUT_SIZE) {
             throw new IllegalArgumentException("Expected an 18x18x18 section with neighbor halo");
         }
-        final long[] mask = new long[256];
-        final int[] position = new int[3];
+        final Scratch scratch = SCRATCH.get();
+        if (scratch.inUse) {
+            emit(states, properties, output, new Scratch());
+            return;
+        }
+        scratch.inUse = true;
+        boolean done = false;
+        try {
+            emit(states, properties, output, scratch);
+            done = true;
+        } finally {
+            if (!done) {
+                java.util.Arrays.fill(scratch.mask, 0L);
+                java.util.Arrays.fill(scratch.active, 0);
+            }
+            scratch.inUse = false;
+        }
+    }
+
+    private static void emit(final int[] states, final FaceProperties properties,
+                             final java.util.function.Consumer<Quad> output, final Scratch scratch) {
+        final long[] mask = scratch.mask;
+        final int[] active = scratch.active;
+        final int[] position = scratch.position;
         for (int axis = 0; axis < 3; axis++) {
             final int u = (axis + 1) % 3;
             final int v = (axis + 2) % 3;
@@ -34,7 +65,7 @@ public final class GreedyMesher {
             final int normal = stride(axis), columnStep = stride(u), rowStep = stride(v);
             final int base = index(0, 0, 0);
             for (int plane = 0; plane <= 16; plane++) {
-                boolean occupied = false;
+                int occupied = 0;
                 for (int row = 0; row < 16; row++) {
                     int cursor = base + plane * normal + row * rowStep;
                     for (int column = 0; column < 16; column++, cursor += columnStep) {
@@ -42,7 +73,8 @@ public final class GreedyMesher {
                         if (before == after) continue;
                         final boolean positive = plane > 0 && before > 0 && after == 0;
                         if (!positive && !(plane < 16 && after > 0 && before == 0)) continue;
-                        occupied = true;
+                        occupied |= 1 << row;
+                        active[row] |= 1 << column;
                         position[axis] = positive ? plane - 1 : plane;
                         position[u] = column;
                         position[v] = row;
@@ -52,14 +84,12 @@ public final class GreedyMesher {
                     }
                 }
                 
-                if (!occupied) continue;
-                for (int row = 0; row < 16; row++) {
-                    for (int column = 0; column < 16;) {
+                while (occupied != 0) {
+                    final int row = Integer.numberOfTrailingZeros(occupied);
+                    occupied &= occupied - 1;
+                    while (active[row] != 0) {
+                        final int column = Integer.numberOfTrailingZeros(active[row]);
                         final long face = mask[row * 16 + column];
-                        if (face == 0) {
-                            column++;
-                            continue;
-                        }
                         int width = 1;
                         while (column + width < 16 && mask[row * 16 + column + width] == face) {
                             width++;
@@ -79,12 +109,13 @@ public final class GreedyMesher {
                         final long value = Math.abs(face);
                         output.accept(new Quad((int) (value >>> 32), axis * 2 + (face > 0 ? 1 : 0),
                                 position[0], position[1], position[2], width, height, (int) value));
+                        final int keep = ~(((1 << width) - 1) << column);
                         for (int dy = 0; dy < height; dy++) {
+                            active[row + dy] &= keep;
                             for (int dx = 0; dx < width; dx++) {
                                 mask[(row + dy) * 16 + column + dx] = 0;
                             }
                         }
-                        column += width;
                     }
                 }
             }

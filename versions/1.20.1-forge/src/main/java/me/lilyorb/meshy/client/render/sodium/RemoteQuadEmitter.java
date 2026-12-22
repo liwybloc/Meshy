@@ -32,7 +32,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.FluidState;
 import org.jetbrains.annotations.NotNull;
-import org.joml.Vector3f;
 
 final class RemoteQuadEmitter {
     private RemoteQuadEmitter() {}
@@ -146,43 +145,26 @@ final class RemoteQuadEmitter {
             if ((visibleFaces & 1 << direction) == 0) continue;
             final Direction side = DIRECTIONS[direction];
             final var sprite = sprites[side.getAxis().isVertical() ? 0 : 1];
-            final var corners = fluidQuad(side, fluidHeights);
+            final int shaded = color(-1, tint, view.getShade(side, true));
+            final int light = packedLight(fluidLight);
             final var vertices = view.vertices;
             for (int i = 0; i < 4; i++) {
                 final var vertex = vertices[i];
-                final var point = corners[i];
-                vertex.x = x + point.x;
-                vertex.y = y + point.y;
-                vertex.z = z + point.z;
-                vertex.color = color(-1, tint, view.getShade(side, true));
-                vertex.light = packedLight(fluidLight);
-                vertex.u = sprite.getU(16 * (side.getAxis() == Direction.Axis.X ? point.z : point.x));
-                vertex.v = sprite.getV(16 * (side.getAxis().isVertical() ? point.z : 1 - point.y));
+                final int corner = FluidCorners.corner(direction, i);
+                final int dx = FluidCorners.x(corner);
+                final int dz = FluidCorners.z(corner);
+                final float dy = FluidCorners.y(corner, fluidHeights);
+                vertex.x = x + dx;
+                vertex.y = y + dy;
+                vertex.z = z + dz;
+                vertex.color = shaded;
+                vertex.light = light;
+                vertex.u = sprite.getU(16 * (side.getAxis() == Direction.Axis.X ? dz : dx));
+                vertex.v = sprite.getV(16 * (side.getAxis().isVertical() ? dz : 1 - dy));
             }
             builder.addSprite(sprite);
             builder.getVertexBuffer(ModelQuadFacing.fromDirection(side)).push(vertices, material);
         }
-    }
-
-    private static Vector3f[] fluidQuad(final Direction side, final int heights) {
-        final float h0 = (heights & 255) / 255.0f;
-        final float h1 = (heights >>> 8 & 255) / 255.0f;
-        final float h2 = (heights >>> 16 & 255) / 255.0f;
-        final float h3 = (heights >>> 24 & 255) / 255.0f;
-        return switch (side) {
-            case UP -> new Vector3f[] {new Vector3f(0, h0, 0), new Vector3f(0, h1, 1),
-                    new Vector3f(1, h2, 1), new Vector3f(1, h3, 0)};
-            case DOWN -> new Vector3f[] {new Vector3f(0, 0, 0), new Vector3f(1, 0, 0),
-                    new Vector3f(1, 0, 1), new Vector3f(0, 0, 1)};
-            case NORTH -> new Vector3f[] {new Vector3f(0, 0, 0), new Vector3f(0, h0, 0),
-                    new Vector3f(1, h3, 0), new Vector3f(1, 0, 0)};
-            case SOUTH -> new Vector3f[] {new Vector3f(0, 0, 1), new Vector3f(1, 0, 1),
-                    new Vector3f(1, h2, 1), new Vector3f(0, h1, 1)};
-            case WEST -> new Vector3f[] {new Vector3f(0, 0, 0), new Vector3f(0, 0, 1),
-                    new Vector3f(0, h1, 1), new Vector3f(0, h0, 0)};
-            case EAST -> new Vector3f[] {new Vector3f(1, 0, 0), new Vector3f(1, h3, 0),
-                    new Vector3f(1, h2, 1), new Vector3f(1, 0, 1)};
-        };
     }
 
     static final class RemoteTintView implements BlockAndTintGetter {

@@ -13,8 +13,13 @@ public final class VoxelBits {
     private VoxelBits() {}
 
     public static byte[] encode(final byte[] packed, final int side, final int bits) {
+        return encode(packed, side, bits, packed.length);
+    }
+
+    public static byte[] encode(final byte[] packed, final int side, final int bits, final int limit) {
         if (packed.length != length(side, bits)) throw new IllegalArgumentException("Bad field size");
-        final byte[] output = new byte[packed.length];
+        if (limit <= 4) return null;
+        final byte[] output = new byte[Math.min(limit, packed.length)];
         final int size = process(packed, output, side, bits, true);
         return size == 0 ? null : Arrays.copyOf(output, size);
     }

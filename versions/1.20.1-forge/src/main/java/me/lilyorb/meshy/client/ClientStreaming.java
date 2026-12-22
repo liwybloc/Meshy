@@ -91,7 +91,6 @@ public final class ClientStreaming {
                 clear();
                 currentLevel = client.level;
             }
-            RECEIPTS.tick();
             flushReadyAcks();
             MeshParityAudit.tick();
             if (negotiated && client.level != null) ClientMeshMetrics.tick(meshCount(), RECEIPTS.size(), changeCount());

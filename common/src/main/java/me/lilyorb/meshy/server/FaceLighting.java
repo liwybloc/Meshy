@@ -97,33 +97,36 @@ final class FaceLighting {
                 - ((q.direction() & 1) == 0 ? STRIDE[q.direction() / 2] : 0);
     }
 
+    private static int sample(final SectionSnapshot snapshot, final int index) {
+        final int value = snapshot.lightHalo()[index];
+        if (value < 0 || snapshot.halo()[index] != 0) return 0;
+        return 65536 | (value & 240) << 4 | (value & 15);
+    }
+
+    private static int blend(final int sum, final int face) {
+        final int count = sum >>> 16;
+        if (count == 0) return face;
+        final int sky = ((sum >>> 8 & 255) + (count >> 1)) / count;
+        final int block = ((sum & 255) + (count >> 1)) / count;
+        return Math.max((face >>> 4) - 2, sky) << 4 | Math.max((face & 15) - 2, block);
+    }
+
     private static int cornerLights(final SectionSnapshot snapshot, final GreedyMesher.Quad q,
                                     final int col, final int row) {
         final int axis = q.direction() / 2, u = (axis + 1) % 3, v = (axis + 2) % 3;
-        final int center = outside(q) + col * STRIDE[u] + row * STRIDE[v], face = q.property() & 255;
-        int packed = 0;
-        for (int c = 0; c < 4; c++) {
-            final int du = c >= 2 ? 1 : -1;
-            final int dv = c == 1 || c == 2 ? 1 : -1;
-            int light = face;
-            if ((coord(q, u) + col + du & ~15) == 0 && (coord(q, v) + row + dv & ~15) == 0) {
-                int sky = 0, block = 0, count = 0;
-                for (int j = 0; j < 4; j++) {
-                    final int i = center + (j & 1) * du * STRIDE[u] + (j >>> 1) * dv * STRIDE[v];
-                    final int sample = snapshot.lightHalo()[i];
-                    if (snapshot.halo()[i] != 0 || sample < 0) continue;
-                    sky += sample >>> 4 & 15;
-                    block += sample & 15;
-                    count++;
-                }
-                if (count > 0) {
-                    light = Math.max((face >>> 4) - 2, Math.round((float) sky / count)) << 4
-                            | Math.max((face & 15) - 2, Math.round((float) block / count));
-                }
-            }
-            packed |= light << (c * 8);
-        }
-        return packed;
+        final int du = STRIDE[u], dv = STRIDE[v];
+        final int x = coord(q, u) + col, y = coord(q, v) + row;
+        final int center = outside(q) + col * du + row * dv, face = q.property() & 255;
+        final int middle = sample(snapshot, center);
+        final int left = middle + sample(snapshot, center - du);
+        final int right = middle + sample(snapshot, center + du);
+        final int top = sample(snapshot, center - dv);
+        final int bottom = sample(snapshot, center + dv);
+        final int a = x == 0 || y == 0 ? face : blend(left + top + sample(snapshot, center - du - dv), face);
+        final int b = x == 0 || y == 15 ? face : blend(left + bottom + sample(snapshot, center - du + dv), face);
+        final int c = x == 15 || y == 15 ? face : blend(right + bottom + sample(snapshot, center + du + dv), face);
+        final int d = x == 15 || y == 0 ? face : blend(right + top + sample(snapshot, center + du - dv), face);
+        return a | b << 8 | c << 16 | d << 24;
     }
 
     private static int cornerAo(final SectionSnapshot snapshot, final GreedyMesher.Quad q,

@@ -141,20 +141,22 @@ public final class MeshyClient {
         return column == null ? -1 : column.revision;
     }
 
-    private static MeshPayload.ModelBlock fluidAt(final int x, final int y, final int z) {
+    private static long fluidAt(final int x, final int y, final int z) {
         final Column sections = MESHES.get(new ChunkPos(x >> 4, z >> 4));
         final SectionData data = sections == null ? null : sections.get(y >> 4);
-        return data == null ? null : data.fluid(x, y, z);
+        if (data == null) return -1L;
+        final int index = data.fluids().descriptor(SectionBiomes.index(x, y, z));
+        return index < 0 ? -1L : PackedModels.stateAndLight(data.models(), index);
     }
 
     public static BlockState fluidBlockAt(final int x, final int y, final int z) {
-        final var model = fluidAt(x, y, z);
-        return model == null ? null : Block.stateById(model.stateId());
+        final long sample = fluidAt(x, y, z);
+        return sample < 0 ? null : Block.stateById((int) (sample >>> 8));
     }
 
     public static int fluidLightAt(final int x, final int y, final int z) {
-        final var model = fluidAt(x, y, z);
-        return model == null ? -1 : model.light();
+        final long sample = fluidAt(x, y, z);
+        return sample < 0 ? -1 : (int) sample & 255;
     }
 
     public static PackedBiomes biomeIdsAt(final int x, final int y, final int z) {
@@ -175,8 +177,15 @@ public final class MeshyClient {
     public static void recordRetainedSection() { ClientMeshMetrics.retained(); }
 
     public static void scheduled(final ChunkPos pos) {
+        if (!RECEIPTS.waiting(pos)) return;
         final Column column = MESHES.get(pos);
-        if (column != null) RECEIPTS.scheduled(pos, column.revision);
+        if (column == null) return;
+        long geometry = 0;
+        for (int i = 0; i < column.sections.length; i++) {
+            final SectionData section = column.sections[i];
+            if (section == null || !section.quads().isEmpty() || !section.models().isEmpty()) geometry |= 1L << i;
+        }
+        RECEIPTS.scheduled(pos, column.revision, geometry);
     }
 
     public static void markBuilt(final int x, final int y, final int z, final long revision) {
@@ -211,12 +220,17 @@ public final class MeshyClient {
         final SectionData[] next = batch.base() == -1
                 ? new SectionData[batch.sections()] : MESHES.get(pos).sections.clone();
         PackedBiomes previous = null;
+        SectionData empty = null;
         for (final var part : transaction.finish()) {
             final int index = part.y() - minY;
             if (next[index] != null && part.field().equals(next[index].biomeIds()))
                 previous = next[index].biomeIds();
             else if (!part.field().equals(previous)) previous = part.field();
-            next[index] = new SectionData(part.quads(), part.models(), previous);
+            if (part.quads().isEmpty() && part.models().isEmpty()) {
+                if (empty == null || empty.biomeIds() != previous)
+                    empty = new SectionData(List.of(), List.of(), previous);
+                next[index] = empty;
+            } else next[index] = new SectionData(part.quads(), part.models(), previous);
         }
         final Column column = new Column(transaction.revision(), minY, next);
         final Column before = MESHES.put(pos, column);

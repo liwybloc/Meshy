@@ -20,6 +20,7 @@ import me.lilyorb.meshy.server.DeferredRelights;
 import me.lilyorb.meshy.server.MeshGeneration.PreparedChunk;
 import me.lilyorb.meshy.server.SectionDelta;
 import me.lilyorb.meshy.server.StreamingMetrics;
+import me.lilyorb.meshy.server.TrackingScan;
 import me.lilyorb.meshy.server.diagnostics.BandwidthDebug;
 import me.lilyorb.meshy.util.network.MeshBatch;
 import net.minecraft.server.level.ServerLevel;
@@ -34,7 +35,7 @@ public final class ChunkDelivery {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("Meshy");
     static final Map<ServerPlayer, Map<Long, SentChunk>> SENT = new WeakHashMap<>();
-    private static final Map<ServerPlayer, Boolean> CAPABLE = new WeakHashMap<>();
+    static final Map<ServerPlayer, TrackingScan> CAPABLE = new WeakHashMap<>();
     static final Map<ServerPlayer, Map<Long, Long>> READY = new WeakHashMap<>();
     private static final Map<ServerPlayer, DeferredRelights<ServerLevel>> PENDING_RELIGHTS = new WeakHashMap<>();
 
@@ -55,13 +56,16 @@ public final class ChunkDelivery {
         final SentChunk current = SENT.getOrDefault(player, Map.of()).get(key);
         if (current != null && current.level() == player.serverLevel() && current.representation() == Representation.FULL
                 && current.ticket() == payload.ticket() && current.revision() == payload.revision()) {
-            READY.computeIfAbsent(player, ignored -> new HashMap<>()).put(key, payload.ticket());
+            final Long old = READY.computeIfAbsent(player, ignored -> new HashMap<>()).put(key, payload.ticket());
+            if (old == null || old.longValue() != payload.ticket()) wake(player);
         }
     }
 
     public static void receive(final ServerPlayer player, final MeshCapabilitiesPayload payload) {
-        CAPABLE.putIfAbsent(player, MeshyConfig.enabled("streaming")
-                && payload.protocol() == MeshCapabilitiesPayload.PROTOCOL && payload.rendererAvailable());
+        if (CAPABLE.containsKey(player)) return;
+        final boolean enabled = MeshyConfig.enabled("streaming")
+                && payload.protocol() == MeshCapabilitiesPayload.PROTOCOL && payload.rendererAvailable();
+        CAPABLE.put(player, enabled ? new TrackingScan() : null);
     }
 
     public static void register() {
@@ -88,8 +92,9 @@ public final class ChunkDelivery {
         });
         MinecraftForge.EVENT_BUS.addListener((final PlayerEvent.Clone event) -> {
             if (event.getOriginal() instanceof final ServerPlayer old && event.getEntity() instanceof final ServerPlayer player) {
-                final Boolean capability = CAPABLE.remove(old);
-                if (capability != null) CAPABLE.put(player, capability);
+                if (CAPABLE.containsKey(old)) {
+                    CAPABLE.put(player, CAPABLE.remove(old) == null ? null : new TrackingScan());
+                }
                 forget(old);
             }
         });
@@ -110,6 +115,7 @@ public final class ChunkDelivery {
         final boolean negotiating = !CAPABLE.containsKey(player) && MeshyConfig.enabled("streaming")
                 && me.lilyorb.meshy.Meshy.CHANNEL.isRemotePresent(player.connection.connection);
         if (chunk == null || disabled(player) && (!negotiating || near(player, pos))) {
+            wake(player);
             SENT.computeIfAbsent(player, ignored -> new HashMap<>()).put(pos.toLong(), new SentChunk(level, Representation.FULL, -1));
             return false;
         }
@@ -151,6 +157,7 @@ public final class ChunkDelivery {
                 if (!(inner && age >= INNER_RING_TICKS || stalled)
                         || fallbacks >= MAX_FALLBACKS_PER_TICK) continue;
                 fallbacks++;
+                wake(player);
                 waiting.remove(key);
                 SENT.computeIfAbsent(player, ignored -> new HashMap<>()).put(key,
                         new SentChunk(level, Representation.FULL, -1));
@@ -200,6 +207,7 @@ public final class ChunkDelivery {
 
     public static boolean sendChunkData(final ServerPlayer player, final ServerLevel level, final LevelChunk chunk) {
         if (disabled(player)) return false;
+        wake(player);
         final ChunkPos pos = chunk.getPos();
         final Map<Long, SentChunk> chunks = SENT.computeIfAbsent(player, ignored -> new HashMap<>());
         final var ready = READY.get(player);
@@ -247,7 +255,12 @@ public final class ChunkDelivery {
     }
 
     public static boolean disabled(final ServerPlayer player) {
-        return !Boolean.TRUE.equals(CAPABLE.get(player));
+        return CAPABLE.get(player) == null;
+    }
+
+    private static void wake(final ServerPlayer player) {
+        final TrackingScan scan = CAPABLE.get(player);
+        if (scan != null) scan.wake();
     }
 
     private static boolean near(final ServerPlayer player, final ChunkPos pos) {

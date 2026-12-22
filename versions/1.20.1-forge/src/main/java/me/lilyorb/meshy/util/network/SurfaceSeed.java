@@ -6,6 +6,8 @@ import java.util.Arrays;
 import java.util.List;
 import me.lilyorb.meshy.mesh.GreedyMesher;
 import me.lilyorb.meshy.mesh.ModelNeighborhood;
+import me.lilyorb.meshy.mesh.PackedBiomes;
+import me.lilyorb.meshy.mesh.SectionBiomes;
 import me.lilyorb.meshy.mesh.VoxelBits;
 import me.lilyorb.meshy.network.MeshPayload.ModelBlock;
 import me.lilyorb.meshy.server.MeshGeneration.SectionSnapshot;
@@ -151,13 +153,44 @@ public final class SurfaceSeed {
         if (fallback != null) b.writeBytes(fallback);
     }
 
-    public static SectionSnapshot read(final FriendlyByteBuf b, final int[] biomes) {
-        return readLight(b, biomes, readHalo(b));
+    static final class Decoder {
+        private final int[] halo = new int[N];
+        private final short[] lights = new short[N];
+        private final int[] uniform = new int[1];
+        private int[] expanded;
+        private PackedBiomes lastMixed;
+
+        private int[] biomes(final PackedBiomes field) {
+            if (field.uniform()) {
+                uniform[0] = field.get(0);
+                return uniform;
+            }
+            if (lastMixed == field) return expanded;
+            if (expanded == null) expanded = new int[SectionBiomes.SIZE];
+            final int count = field.repeatedLayers() ? 256 : SectionBiomes.SIZE;
+            for (int i = 0; i < count; i++) expanded[i] = field.get(i);
+            for (int i = count; i < expanded.length; i <<= 1) System.arraycopy(expanded, 0, expanded, i, i);
+            lastMixed = field;
+            return expanded;
+        }
+
+        int[] readSolids(final FriendlyByteBuf buffer) {
+            return readHalo(buffer, halo);
+        }
+
+        SectionSnapshot section(final FriendlyByteBuf buffer, final PackedBiomes field) {
+            return readLight(buffer, biomes(field), halo, lights);
+        }
     }
 
-    static SectionSnapshot readLight(final FriendlyByteBuf b, final int[] biomes, final int[] halo) {
+    public static SectionSnapshot read(final FriendlyByteBuf b, final int[] biomes) {
+        return readLight(b, biomes, readHalo(b), new short[N]);
+    }
+
+    private static SectionSnapshot readLight(final FriendlyByteBuf b, final int[] biomes,
+                                             final int[] halo, final short[] light) {
         final int format = b.readUnsignedByte();
-        final short[] light = new short[N];
+
         if (format == 1) {
             final int value = b.readUnsignedShort();
             if (value > 256) throw new IllegalArgumentException("Bad constant light");
@@ -185,13 +218,16 @@ public final class SurfaceSeed {
     }
 
     public static int[] readHalo(final FriendlyByteBuf buffer) {
+        return readHalo(buffer, new int[N]);
+    }
+
+    private static int[] readHalo(final FriendlyByteBuf buffer, final int[] halo) {
         final int length = buffer.readVarInt();
         if (length < 4 || length > N / 8 || length > buffer.readableBytes())
             throw new IllegalArgumentException("Bad occupancy size");
         final byte[] data = new byte[length];
         buffer.readBytes(data);
         final byte[] occupancy = length == N / 8 ? data : VoxelBits.decode(data,18,1);
-        final int[] halo = new int[N];
         for (int i = 0; i < N; i += 8) {
             final int word = occupancy[i >>> 3] & 255;
             for (int j = 0; j < 8; j++) halo[i+j] = word >>> j & 1;

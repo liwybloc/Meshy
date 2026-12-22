@@ -73,10 +73,16 @@ final class MeshReader {
         final boolean gaps = (modelHeader & MODEL_GAPS) != 0;
         final boolean sharedLight = (modelHeader & MODEL_SHARED_LIGHT) != 0;
         final boolean noFlags = (modelHeader & MODEL_NO_FLAGS) != 0;
-        final int modelCount = modelHeader & ~(8192 | 16384 | 32768 | MODEL_GAPS | MODEL_SHARED_LIGHT | MODEL_NO_FLAGS);
+        final boolean compactFluids = (modelHeader & ModelFluids.COMPACT) != 0;
+        final boolean spatial = (modelHeader & MeshWriter.MODEL_SPATIAL) != 0;
+        if (spatial && !bitmap) throw new IllegalArgumentException("Missing model occupancy");
+        final boolean spatialGrid = (modelHeader & MeshWriter.SPATIAL_GRID) != 0;
+        if (spatialGrid && !sharedAo) throw new IllegalArgumentException("Missing occlusion grid");
+        final int modelCount = modelHeader & ~(MeshWriter.SPATIAL_GRID | MeshWriter.MODEL_SPATIAL | ModelFluids.COMPACT | 8192 | 16384 | 32768 | MODEL_GAPS | MODEL_SHARED_LIGHT | MODEL_NO_FLAGS);
+        if (compactFluids && (modelCount < 4 || noFlags)) throw new IllegalArgumentException("Invalid fluid encoding");
         if ((gaps || sharedLight || noFlags) && modelCount < 8 || gaps && (bitmap || modelCount >= 256))
             throw new IllegalArgumentException("Invalid compact models");
-        if (bitmap && modelCount < 256 || localBiomes && (part != 0 || modelCount == 0))
+        if (bitmap && modelCount < (spatial ? 24 : 256) || localBiomes && (part != 0 || modelCount == 0))
             throw new IllegalArgumentException("Invalid model modes");
         if (sharedAo && modelCount < 128) throw new IllegalArgumentException("Invalid AO grid");
         if (modelCount < 0 || modelCount > 4096 || modelCount > 0 && paletteSize == 0) {
@@ -84,11 +90,12 @@ final class MeshReader {
         }
         final PackedBiomes early = localBiomes && inherited == null ? readBiomes(buffer) : inherited;
         final int modelBiome = modelCount == 0 || localBiomes ? -1 : readSharedBiome(buffer);
-        final byte[] grid = sharedAo ? new byte[ModelNeighborhood.BYTES] : null;
-        if (sharedAo) buffer.readBytes(grid);
+        final byte[] grid = spatialGrid ? readField(buffer, 18) : sharedAo ? new byte[ModelNeighborhood.BYTES] : null;
+        if (sharedAo && !spatialGrid) buffer.readBytes(grid);
+        final byte[] positions = spatial ? readField(buffer, 16) : null;
         final int base = buffer.readerIndex();
         int previousXZ = 0;
-        final int attributes = base + (bitmap ? 512 : gaps ? 0 : modelCount * 2);
+        final int attributes = base + (spatial || gaps ? 0 : bitmap ? 512 : modelCount * 2);
         final int flagsStart = attributes + (sharedLight ? 1 : modelCount);
         buffer.skipBytes(flagsStart - base + (noFlags ? 0 : modelCount));
         int cursor = 0;
@@ -97,7 +104,7 @@ final class MeshReader {
         for (int i = 0; i < modelCount; i++) {
             final int position;
             if (bitmap) {
-                cursor = nextPosition(buffer, base, cursor);
+                cursor = nextPosition(buffer, positions, base, cursor);
                 if (cursor == 4096) throw new IllegalArgumentException("Short model map");
                 position = cursor++;
             } else if (gaps) {
@@ -117,7 +124,9 @@ final class MeshReader {
                 throw new IllegalArgumentException("Invalid model descriptor");
             final int biome = localBiomes ? early.get(position) : modelBiome < 0 ? buffer.readVarInt() : modelBiome;
             final int faces = flags & 63;
-            final int heights = faces == 0 ? 0 : buffer.readInt();
+            final int code = faces != 0 && compactFluids ? buffer.readUnsignedByte() : 255;
+            final int heights = faces == 0 ? 0 : code == 255 ? buffer.readInt() : ModelFluids.height(code);
+            final int fluidLight = faces == 0 ? light : code == 255 ? buffer.readUnsignedByte() : ModelFluids.light(code, light);
             if (sharedAo && ((flags & 192) != 0 || position > 4095))
                 throw new IllegalArgumentException("Invalid shared occlusion");
             final long ao;
@@ -129,11 +138,11 @@ final class MeshReader {
                 ao = OcclusionCode.unpack(halo == null ? mask : mask ^ ModelNeighborhood.predict(halo, position));
             }
             final ModelBlock model = new ModelBlock(position, palette[state], light, biome, faces,
-                    heights, ao, faces == 0 ? light : buffer.readUnsignedByte());
+                    heights, ao, fluidLight);
             validate(model);
             models.add(model);
         }
-        if (bitmap && nextPosition(buffer, base, cursor) != 4096)
+        if (bitmap && nextPosition(buffer, positions, base, cursor) != 4096)
             throw new IllegalArgumentException("Long model map");
         final PackedBiomes field = part != 0 ? null : early == null ? readBiomes(buffer) : early;
         return new MeshPayload(chunkX, chunkZ, sectionY, revision, part, last, null,
@@ -141,9 +150,19 @@ final class MeshReader {
                 modelCount == 0 ? List.of() : Collections.unmodifiableList(models), field);
     }
 
-    private static int nextPosition(final RegistryFriendlyByteBuf buffer, final int base, int cursor) {
+    private static byte[] readField(final RegistryFriendlyByteBuf buffer, final int side) {
+        final int length = buffer.readVarInt();
+        if (length < 4 || length >= side * side * side / 8 || length > buffer.readableBytes())
+            throw new IllegalArgumentException("Invalid model field length");
+        final byte[] bytes = new byte[length];
+        buffer.readBytes(bytes);
+        return VoxelBits.decode(bytes, side, 1);
+    }
+
+    private static int nextPosition(final RegistryFriendlyByteBuf buffer, final byte[] positions, final int base, int cursor) {
         while (cursor < 4096) {
-            final int bits = buffer.getUnsignedByte(base + (cursor >>> 3)) >>> (cursor & 7);
+            final int index = cursor >>> 3;
+            final int bits = (positions == null ? buffer.getUnsignedByte(base + index) : positions[index] & 255) >>> (cursor & 7);
             if (bits != 0) return cursor + Integer.numberOfTrailingZeros(bits);
             cursor = (cursor | 7) + 1;
         }
@@ -184,7 +203,9 @@ final class MeshReader {
             final byte[] data = new byte[length];
             buffer.readBytes(data);
             final var raw = java.nio.ByteBuffer.wrap(VoxelBits.decode(data,16,bits));
-            return PackedBiomes.decode(palette,false,() -> raw.get() & 255);
+            if (paletteSize == 2) return PackedBiomes.decodePair(palette[0], palette[1], false,
+                    () -> Long.reverseBytes(raw.getLong()));
+            return PackedBiomes.decode(palette, false, () -> raw.get() & 255);
         }
         if (buffer.readableBytes() < cells * bits / 8) throw new IllegalArgumentException("Truncated biome indices");
         if (paletteSize == 2) return PackedBiomes.decodePair(palette[0], palette[1], repeated,

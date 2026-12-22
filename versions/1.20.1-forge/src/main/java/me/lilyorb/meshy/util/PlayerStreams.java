@@ -328,11 +328,13 @@ public final class PlayerStreams {
         }
     }
 
-    static List<Frame> sendMesh(
+    static void sendMesh(
             final ServerPlayer player,
             final ChunkPos pos,
             final SectionDelta prepared,
-            final long ticket
+            final long ticket,
+            final java.util.concurrent.CompletableFuture<?> job,
+            final boolean handoff
     ) {
         final List<MeshBatch> batches = MeshBatch.split(
                 prepared.base(),
@@ -344,11 +346,8 @@ public final class PlayerStreams {
         flushMeshes(player);
         StreamingMetrics.meshSent(pos);
 
-        return outbound(player).sendParts(
-                player,
-                batches,
-                false
-        );
+        final List<Frame> frames = outbound(player).sendParts(player, batches, false);
+        BandwidthDebug.updates(job, batches, frames, handoff);
     }
 
     static LightFrame sendLight(

@@ -97,9 +97,9 @@ final class ChunkSnapshot {
                         final int blockLight = light(level, worldPos);
                         models.add(new MeshPayload.ModelBlock(y << 8 | z << 4 | x, Block.getId(state),
                                 blockLight, SectionBiomes.get(biomeIds, x, y, z), faces,
-                                faces == 0 ? 0 : fluidHeights(neighborhood, pos, worldPos, state.getFluidState()),
+                                faces == 0 ? 0 : fluidHeights(neighborhood, pos, worldPos, state.getFluidState(), fluidPosition),
                                 ao.sample((dx, dy, dz) -> modelOccluder(neighborhood, pos, aoPosition.set(worldPos.getX() + dx, worldPos.getY() + dy, worldPos.getZ() + dz))), faces == 0 ? blockLight
-                                        : FluidSamples.maxLight(blockLight, light(level, worldPos.above()))));
+                                        : FluidSamples.maxLight(blockLight, light(level, fluidPosition.setWithOffset(worldPos, 0, 1, 0)))));
                     }
                 }
             }

@@ -2,7 +2,7 @@ package me.lilyorb.meshy.client.render.sodium;
 
 import me.lilyorb.meshy.mesh.PackedBiomes;
 import java.util.ArrayList;
-import java.util.HashSet;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.List;
 import me.lilyorb.meshy.client.MeshyClient;
 import me.lilyorb.meshy.mesh.SectionBiomes;
@@ -49,7 +49,7 @@ public record NativeBiomeSnapshot(List<Source> sections) {
         if (this.sections.isEmpty()) return;
         final NativeBiomeSnapshot next = captureSections(level, level.getChunkSource().getChunk(x, z, false), x, z);
         final var registry = level.registryAccess().lookupOrThrow(Registries.BIOME);
-        final var rebuilds = new HashSet<Long>();
+        final var rebuilds = new LongOpenHashSet();
         for (int i = 0; i < this.sections.size(); i++) {
             final Source before = this.sections.get(i);
             final Source after = next.sections.get(i);
@@ -62,7 +62,8 @@ public record NativeBiomeSnapshot(List<Source> sections) {
         if (!(renderer instanceof final SodiumRendererAccess access)) return;
         final var manager = access.meshy$getSectionManager();
         if (manager == null) return;
-        for (final long key : rebuilds) {
+        for (final var it = rebuilds.iterator(); it.hasNext();) {
+            final long key = it.nextLong();
             manager.scheduleRebuild(SectionPos.x(key), SectionPos.y(key),
                     SectionPos.z(key), false);
         }

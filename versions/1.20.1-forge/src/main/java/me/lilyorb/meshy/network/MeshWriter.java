@@ -5,11 +5,15 @@ import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.util.*;
 import me.lilyorb.meshy.mesh.ModelNeighborhood;
 import me.lilyorb.meshy.mesh.OcclusionCode;
+import me.lilyorb.meshy.mesh.VoxelBits;
 import me.lilyorb.meshy.util.network.SurfaceSeed;
 import net.minecraft.network.FriendlyByteBuf;
 import static me.lilyorb.meshy.network.MeshPayload.*;
 
 final class MeshWriter {
+    static final int SPATIAL_GRID = 1 << 21;
+    static final int MODEL_SPATIAL = 1 << 20;
+
     private MeshWriter() {}
 
     public static void writeBody(final MeshPayload payload, final FriendlyByteBuf buffer, final boolean inherit, final SurfaceSeed predictor) {
@@ -84,17 +88,24 @@ final class MeshWriter {
             if (q.cornerLights() != q.light() * 0x01010101) buffer.writeInt(q.cornerLights());
         }
         boolean ordered = true;
-        boolean fluids = false;
+        int fluids = 0, predictable = 0;
         int commonLight = payload.models().isEmpty() ? -1 : payload.models().get(0).light();
         boolean localBiomes = payload.part() == 0 && !payload.models().isEmpty() && payload.mixedBiomes();
         int lastPosition = -1;
+        int runs = 0;
+        int modelBiome = payload.models().isEmpty() ? -1 : payload.models().get(0).biomeId();
         int[] masks = null;
         int modelIndex = 0;
         for (final ModelBlock m : payload.models()) {
             validate(m);
             if (m.position() <= lastPosition) ordered = false;
+            if (m.position() != lastPosition + 1 || lastPosition == -1) runs++;
+            if (modelBiome != m.biomeId()) modelBiome = -1;
             if (m.light() != commonLight) commonLight = -1;
-            if (m.fluidFaces() != 0) fluids = true;
+            if (m.fluidFaces() != 0) {
+                fluids++;
+                if (ModelFluids.code(m) >= 0) predictable++;
+            }
             lastPosition = m.position();
             if (localBiomes && payload.biome(m.position()) != m.biomeId()) localBiomes = false;
             final int original = m.faceAo() == 0 ? 0 : OcclusionCode.pack(m.faceAo());
@@ -106,22 +117,33 @@ final class MeshWriter {
             modelIndex++;
         }
         final byte[] grid = ModelNeighborhood.encode(payload.models(), masks);
+        final boolean compactRuns = ordered && runs <= 4;
+        final byte[] spatialGrid = grid != null && compactRuns ? VoxelBits.encode(grid, 18, 1) : null;
         final int count = payload.models().size();
-        final boolean bitmap = ordered && count >= 256;
+        final byte[] positions = ordered && (count >= 256 || compactRuns && count >= 24) ? new byte[512] : null;
+        if (positions != null) {
+            for (final ModelBlock m : payload.models()) positions[m.position() >>> 3] |= (byte) (1 << (m.position() & 7));
+        }
+        final byte[] spatial = positions == null || !compactRuns ? null
+                : VoxelBits.encode(positions, 16, 1, count < 256 ? count - 2 : positions.length);
+        final boolean bitmap = spatial != null || ordered && count >= 256;
         final boolean gaps = ordered && !bitmap && count >= 8;
         final boolean sharedLight = count >= 8 && commonLight >= 0;
-        final boolean noFlags = count >= 8 && !fluids && (masks == null || grid != null);
-        buffer.writeVarInt(count | (gaps ? MODEL_GAPS : 0) | (sharedLight ? MODEL_SHARED_LIGHT : 0)
+        final boolean noFlags = count >= 8 && fluids == 0 && (masks == null || grid != null);
+        final boolean compactFluids = predictable >= 4 && predictable * 2 >= fluids;
+        buffer.writeVarInt(count | (spatialGrid == null ? 0 : SPATIAL_GRID) | (spatial == null ? 0 : MODEL_SPATIAL) | (compactFluids ? ModelFluids.COMPACT : 0) | (gaps ? MODEL_GAPS : 0) | (sharedLight ? MODEL_SHARED_LIGHT : 0)
                 | (noFlags ? MODEL_NO_FLAGS : 0) | (grid == null ? 0 : 8192)
                 | (bitmap ? 16384 : 0) | (localBiomes ? 32768 : 0));
         if (localBiomes && !inherit) payload.writeBiomes(buffer);
-        int modelBiome = payload.models().isEmpty() ? -1 : payload.models().get(0).biomeId();
-        for (final ModelBlock m : payload.models()) if (m.biomeId() != modelBiome) { modelBiome = -1; break; }
         if (!payload.models().isEmpty() && !localBiomes) buffer.writeVarInt(modelBiome + 1);
-        if (grid != null) buffer.writeBytes(grid);
-        if (bitmap) {
-            final byte[] positions = new byte[512];
-            for (final ModelBlock m : payload.models()) positions[m.position() >>> 3] |= (byte) (1 << (m.position() & 7));
+        if (spatialGrid != null) {
+            buffer.writeVarInt(spatialGrid.length);
+            buffer.writeBytes(spatialGrid);
+        } else if (grid != null) buffer.writeBytes(grid);
+        if (spatial != null) {
+            buffer.writeVarInt(spatial.length);
+            buffer.writeBytes(spatial);
+        } else if (bitmap) {
             buffer.writeBytes(positions);
         } else if (!gaps) {
             int previousXZ = 0;
@@ -148,7 +170,14 @@ final class MeshWriter {
             }
             if (bits == 0 && stateCount != 1) buffer.writeVarInt(palette.get(m.stateId()));
             if (!localBiomes && modelBiome < 0) buffer.writeVarInt(m.biomeId());
-            if (m.fluidFaces() != 0) buffer.writeInt(m.fluidHeights());
+            if (m.fluidFaces() != 0) {
+                final int code = compactFluids ? ModelFluids.code(m) : -1;
+                if (compactFluids) buffer.writeByte(code);
+                if (code < 0) {
+                    buffer.writeInt(m.fluidHeights());
+                    buffer.writeByte(m.fluidLight());
+                }
+            }
             final int mask = grid != null || masks == null ? 0 : masks[modelIndex++];
             if (mask > 0) {
                 buffer.writeByte(mask >>> 16);
@@ -157,7 +186,6 @@ final class MeshWriter {
                 buffer.writeShort((int) (m.faceAo() >>> 32));
                 buffer.writeInt((int) m.faceAo());
             }
-            if (m.fluidFaces() != 0) buffer.writeByte(m.fluidLight());
         }
         if (payload.part() == 0 && !inherit && !localBiomes) payload.writeBiomes(buffer);
     }

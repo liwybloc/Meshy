@@ -20,7 +20,8 @@ final class TerrainWriter {
     private final Path target;
     private volatile boolean stopped;
     private volatile boolean failed;
-    private volatile int written;
+    private final int[] counts = new int[TerrainSample.Kind.values().length];
+    private int written;
     private volatile int rejected;
     private volatile String failure;
     private long budget = TerrainArchive.MAX_BYTES;
@@ -66,10 +67,18 @@ final class TerrainWriter {
     Path target() { return target; }
     synchronized void stop() { stopped = true; }
 
+    private synchronized void recorded(final TerrainSample.Kind kind) {
+        counts[kind.ordinal()]++;
+        written++;
+    }
+
     synchronized String status() {
         final String state = failed ? "failed" : !stopped ? "recording" : busy() ? "finishing" : "saved";
         return state + " " + written + "/" + submitted + " events, dropped " + dropped
-                + ", rejected " + rejected + ", file meshy/captures/" + target.getFileName()
+                + ", rejected " + rejected + ", initial "
+                + counts[TerrainSample.Kind.INITIAL.ordinal()] + ", refresh " + counts[TerrainSample.Kind.REFRESH.ordinal()]
+                + ", handoff " + counts[TerrainSample.Kind.HANDOFF.ordinal()]
+                + ", file meshy/captures/" + target.getFileName()
                 + (state.equals("saved") ? "" : ".part")
                 + (failure == null ? "" : ", error " + failure);
     }
@@ -102,7 +111,7 @@ final class TerrainWriter {
                             continue;
                         }
                         archive.append(sample);
-                        written++;
+                        recorded(sample.kind());
                     } finally {
                         held.addAndGet(-job.weight());
                     }

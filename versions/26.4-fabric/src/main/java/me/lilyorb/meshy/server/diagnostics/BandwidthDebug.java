@@ -114,7 +114,10 @@ public final class BandwidthDebug {
     }
 
     public static void tick() {
-        if (writer != null && writer.stopped()) sources = null;
+        if (sources != null) {
+            if (writer.stopped()) sources = null;
+            else sources.prune();
+        }
         if (active == null) return;
         final long now = System.nanoTime();
         if (now - active.since < 60_000_000_000L) return;
@@ -224,10 +227,15 @@ public final class BandwidthDebug {
         window.extra(kind, size);
     }
 
-    public static void updates(final List<Frame> frames, final boolean handoff) {
-        if (active != null) active.sample(debug -> {
-            for (final Frame frame : frames)
-                debug.extra(handoff ? Extra.HANDOFF : Extra.REFRESH, debug.measure(frame));
+    public static void updates(final java.util.concurrent.CompletableFuture<?> job, final List<MeshBatch> batches,
+                               final List<Frame> frames, final boolean handoff) {
+        if (active == null) return;
+        active.sample(debug -> {
+            Size mesh = Size.ZERO;
+            for (final Frame frame : frames) mesh = mesh.plus(debug.measure(frame));
+            debug.extra(handoff ? Extra.HANDOFF : Extra.REFRESH, mesh);
+            if (sources == null || writer.stopped()) return;
+            if (!sources.update(writer, job, batches, mesh, handoff)) missed++;
         });
     }
 
